@@ -272,7 +272,8 @@ final class GigaAMTranscriber: ObservableObject {
         let length = precommitted[k - 1].chunk.samples.count
         let sr = Int(AudioRecorder.targetSampleRate)
         guard snapshot.count >= chunkStart + length + 6 * sr else { return }
-        let window = seamWindow(audioCount: snapshot.count, chunkStart: chunkStart, length: length, ends: left.sentenceEnds)
+        let window = seamWindow(audioCount: snapshot.count, chunkStart: chunkStart, length: length, ends: left.sentenceEnds,
+                                leftTerminated: Transcriber.endsWithSentenceTerminator(left.text))
         if let text = try? await decode(Array(snapshot[window]), models: models) {
             precheckedSeams[k - 1] = (window, text)
         }
@@ -361,10 +362,17 @@ final class GigaAMTranscriber: ObservableObject {
     /// утра? Если нет…»). Цена — один прогон (~0,1 с) на стык со знаком.
     /// Окно повторного распознавания стыка после куска: от начала его последнего
     /// предложения до реза + 6 с, не длиннее окна модели.
-    private func seamWindow(audioCount: Int, chunkStart: Int, length: Int, ends: [Int]) -> Range<Int> {
+    private func seamWindow(audioCount: Int, chunkStart: Int, length: Int, ends: [Int],
+                            leftTerminated: Bool) -> Range<Int> {
         let sr = Int(AudioRecorder.targetSampleRate)
-        // Знаки в последние 1,5 с куска — это и есть проверяемый стык.
-        let sentenceStart = ends.last(where: { $0 < length - 3 * sr / 2 }) ?? 0
+        // Знак, которым кончился левый кусок, — это и есть проверяемый стык, где бы он ни
+        // стоял по времени: после него в куске бывает длинная пауза (рез пришёлся на её
+        // конец), и тогда окно начиналось уже ПОСЛЕ знака — в контексте оставалась одна
+        // правая часть, сверять было не с чем («…данные по тому. | Сколько коробов…»).
+        var starts = ends
+        if leftTerminated, let seamMark = ends.last { starts.removeAll { $0 >= seamMark - sr / 2 } }
+        // Знаки в последние 1,5 с куска — тоже стык.
+        let sentenceStart = starts.last(where: { $0 < length - 3 * sr / 2 }) ?? 0
         let seam = chunkStart + length
         let maxWindow = windowSamples - sr
         var lo = chunkStart + sentenceStart
@@ -403,7 +411,8 @@ final class GigaAMTranscriber: ObservableObject {
             let leftTerminated = Transcriber.endsWithSentenceTerminator(left)
             guard Self.seamNeedsCheck(left: left, right: right) else { continue }
             let window = seamWindow(audioCount: audio.count, chunkStart: chunkStart,
-                                    length: chunks[i].samples.count, ends: ends)
+                                    length: chunks[i].samples.count, ends: ends,
+                                    leftTerminated: leftTerminated)
             let context: String
             if let cached = cachedContexts[i], cached.window == window {
                 context = cached.text   // проверен во время свободной записи
@@ -415,16 +424,18 @@ final class GigaAMTranscriber: ObservableObject {
                 + "\(right.split(separator: " ").prefix(2).joined(separator: " "))…»"
             switch Transcriber.reconcileSeam(left: left, right: right, context: context) {
             case .unmatched:
-                DebugLog.log("GigaAM: стык \(i + 1) \(seamText) — в контексте не найден, без изменений")
+                DebugLog.log("GigaAM: стык \(i + 1) \(seamText) — в контексте не найден, без изменений; контекст: «\(context)»")
             case .boundary:
                 if leftTerminated { pauses[i] = true }
                 DebugLog.log("GigaAM: стык \(i + 1) \(seamText) — граница подтверждена")
             case .continuation(let newLeft, let newRight, let removedQuestion):
                 texts[i] = newLeft
-                texts[i + 1] = newRight
+                // «?» правого куска, начатого с вопросительного слова, после склейки — артефакт.
+                texts[i + 1] = removedQuestion ? newRight
+                    : PunctuationFixer.demoteSeamQuestion(left: newLeft, right: newRight)
                 pauses[i] = true
                 if removedQuestion { carryQuestion = true }
-                DebugLog.log("GigaAM: стык \(i + 1) \(seamText) — ложная граница, знак убран")
+                DebugLog.log("GigaAM: стык \(i + 1) \(seamText) — ложная граница, знак убран; контекст: «\(context)»")
             }
         }
         if carryQuestion, let last = texts.lastIndex(where: { $0 != nil }), let t = texts[last] {

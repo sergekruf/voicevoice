@@ -128,7 +128,7 @@ enum PunctuationFixer {
 
     private static let questionLeadWords: Set<String> = [
         "а", "и", "но", "ну", "так", "тогда", "слушай", "кстати", "вот", "ой",
-        "скажи", "скажите", "подскажи", "подскажите",
+        "скажи", "скажите", "подскажи", "подскажите", "пожалуйста",
     ]
     private static let interrogatives: Set<String> = [
         "кто", "кого", "кому", "кем", "что", "чего", "чему", "где", "куда", "откуда",
@@ -181,6 +181,57 @@ enum PunctuationFixer {
             return true
         }
         return false
+    }
+
+    /// Ложный стык аудио-кусков (см. `GigaAMTranscriber.reconcileSeams`): правый кусок
+    /// распознавался отдельно, начинался с вопросительного слова, и движок закрыл его «?»
+    /// («…данные по тому. | Сколько коробов и что на каком едет?»). После склейки это
+    /// придаточное обычного предложения («…по тому, сколько коробов… едет.») — «?»
+    /// заменяется точкой. Только когда левая часть управляет придаточным: кончается
+    /// на «по тому / о том / про то» или в ней есть глагол речи, мысли, поручения
+    /// («напиши, | как сделать проще», «настраивать, | кому отправлять»). Без такой
+    /// опоры это прямой вопрос, приклеенный запятой («Там перечислены водители, | куда
+    /// их перенести?», «Вопрос следующий: …, | что это мне даст?») — знак остаётся. Как и
+    /// там, где вопросом выглядит вся фраза («Подскажи, | сколько коробов едет?»).
+    private static let correlatives: Set<String> = ["то", "том", "тому", "того", "тем"]
+    private static let clauseGoverningVerbs: Set<String> = [
+        "напиши", "напишите", "написать", "расскажи", "расскажите", "рассказать",
+        "скажи", "скажите", "сказать", "покажи", "покажите", "показать",
+        "объясни", "объясните", "объяснить", "уточни", "уточните", "уточнить",
+        "узнай", "узнайте", "узнать", "выясни", "выяснить", "проверь", "проверьте", "проверить",
+        "посмотри", "посмотрите", "посмотреть", "подумай", "подумаем", "подумать",
+        "реши", "решим", "решить", "определи", "определить", "укажи", "указать",
+        "выбери", "выбрать", "настрой", "настроить", "настраивать", "понять", "понимаю",
+        "знаю", "знаем", "знать", "дадите", "дашь", "дать", "скинь", "скинуть",
+        "сообщи", "сообщить", "спроси", "спросить", "напомни", "напомнить",
+        "опиши", "описать", "предложи", "предложить",
+    ]
+
+    static func demoteSeamQuestion(left: String, right: String) -> String {
+        let words = right.lowercased().replacingOccurrences(of: "ё", with: "е")
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+        guard let first = words.first, interrogatives.contains(String(first)) else { return right }
+        // Первый знак конца предложения в правом куске.
+        let chars = Array(right)
+        guard let end = chars.indices.first(where: { i in
+            ".?!…".contains(chars[i]) && (i + 1 == chars.count || chars[i + 1].isWhitespace)
+        }), chars[end] == "?", end == 0 || !".?!…".contains(chars[end - 1]) else { return right }
+
+        let leftSentence = splitSentencesPreservingTrailingSpace(left).last ?? left
+        let leftWords = leftSentence.lowercased().replacingOccurrences(of: "ё", with: "е")
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+        let leftCore = leftWords.drop(while: { questionLeadWords.contains($0) })
+        if let head = leftCore.first, interrogatives.contains(head) { return right }
+        if leftWords.contains("ли") { return right }
+        guard leftWords.last.map(correlatives.contains) == true
+                || leftWords.contains(where: clauseGoverningVerbs.contains) else { return right }
+        let merged = leftSentence.trimmingCharacters(in: CharacterSet(charactersIn: " ,;:"))
+            + " " + String(chars[..<end])
+        if isQuestion(merged) { return right }
+
+        var out = chars
+        out[end] = "."
+        return String(out)
     }
 
     /// Неопределённые частицы после дефиса: «что-то», «где-нибудь», «кто-либо» — не вопрос.
