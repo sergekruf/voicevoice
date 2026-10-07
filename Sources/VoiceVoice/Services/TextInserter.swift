@@ -89,13 +89,17 @@ final class TextInserter {
     /// курсора в поле (проверено ленивым провайдером) — узнать, долетел ли текст, нечем.
     /// Поэтому после такой вставки текст ещё `unverifiedKeepSeconds` лежит в буфере: не
     /// вставилось — курсор в поле и ⌘V. Потом возвращается прежнее содержимое — если
-    /// буфер за это время не трогали. Запись временная: менеджеры буфера её не берут.
+    /// буфер за это время не трогали. Запись обычная, не временная: 15 секунд на деле
+    /// пролетали незаметно (следующая диктовка, переключение окна), и текст оставался
+    /// только в истории VoiceVoice, — теперь его сохраняет менеджер буфера (PasteNow,
+    /// Maccy). Возврат прежнего содержимого помечен временным — копий в истории нет.
     private static let unverifiedKeepSeconds: TimeInterval = 15
     @MainActor private var pendingRestore: (snapshot: ClipboardSnapshot, text: String, task: Task<Void, Never>)?
 
     @MainActor
     private func scheduleDeferredRestore(_ snapshot: ClipboardSnapshot, text: String) {
         pendingRestore?.task.cancel()
+        writePlainText(text)   // ⌘V уже прочитал буфер (~50 мс), теперь — для истории менеджера
         let task = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(Self.unverifiedKeepSeconds * 1_000_000_000))
             guard !Task.isCancelled, let self, let pending = self.pendingRestore, pending.text == text else { return }
