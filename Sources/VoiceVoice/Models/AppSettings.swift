@@ -127,10 +127,6 @@ final class AppSettings: ObservableObject {
     @AppStorage("lastSuccessfulModelId") var lastSuccessfulModelId: String = ""
     /// CoreAudio device UID for the chosen input mic. Empty string = follow system default.
     @AppStorage("inputDeviceUID") var inputDeviceUID: String = ""
-    /// Шумоподавление macOS (голосовая обработка, как в FaceTime/Zoom): фон — кафе, улица,
-    /// чужие разговоры — вырезается до распознавания. В Пункте управления → «Режим
-    /// микрофона» для VoiceVoice лучше «Стандартный»: «Изоляция голоса» смазывает согласные.
-    @AppStorage("noiseSuppression") var noiseSuppression: Bool = false
     /// Run NumberNormalizer on the recognized text — collapses thousand-separator spaces
     /// and strips trailing periods after standalone digit sequences.
     @AppStorage("normalizeNumbers") var normalizeNumbers: Bool = true

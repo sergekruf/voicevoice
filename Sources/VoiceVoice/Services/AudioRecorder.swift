@@ -19,7 +19,7 @@ final class AudioRecorder {
     /// Читать/менять ТОЛЬКО под bufferQueue.
     private var mode: Mode = .idle
 
-    private var engine = AVAudioEngine()   // пересоздаётся после выключения шумоподавления
+    private let engine = AVAudioEngine()
     private var converter: AVAudioConverter?
     private var converterOutputFormat: AVAudioFormat?
     private var buffer: [Float] = []
@@ -171,8 +171,6 @@ final class AudioRecorder {
 
     /// Только с engineQueue.
     private func startEngineOnQueue() throws {
-        let voiceProcessing = AppSettings.shared.noiseSuppression
-        applyVoiceProcessing(voiceProcessing)
         // If the user has picked a specific input device in Settings, route engine input
         // through it. Empty/stale UID = system default — which must be re-bound
         // EXPLICITLY: a previous run may have pinned the AUHAL to a specific device,
@@ -180,19 +178,12 @@ final class AudioRecorder {
         let chosenUID = AppSettings.shared.inputDeviceUID
         if !chosenUID.isEmpty, let deviceID = AudioDevices.deviceID(forUID: chosenUID) {
             try setEngineInputDevice(deviceID)
-        } else if !voiceProcessing, let systemDefault = AudioDevices.defaultInput() {
-            // Голосовой блок сам следует за системным входом; ручная привязка ему мешает.
+        } else if let systemDefault = AudioDevices.defaultInput() {
             try? setEngineInputDevice(systemDefault.deviceID)   // best-effort
         }
 
         let input = engine.inputNode
-        if voiceProcessing {
-            // Голосовому блоку нужен и путь вывода — без него вход не отдаёт формат.
-            _ = engine.outputNode
-            engine.prepare()
-        }
         let inputFormat = input.inputFormat(forBus: 0)
-        if voiceProcessing { DebugLog.log("Audio: вход с шумоподавлением — \(inputFormat)") }
         guard inputFormat.sampleRate > 0 else {
             throw NSError(domain: "VoiceVoice.Audio", code: 1, userInfo: [
                 NSLocalizedDescriptionKey: "No active microphone input found.",
@@ -208,7 +199,7 @@ final class AudioRecorder {
             throw NSError(domain: "VoiceVoice.Audio", code: 2)
         }
         converterOutputFormat = outFormat
-        converter = AVAudioConverter(from: Self.converterSource(for: inputFormat), to: outFormat)
+        converter = AVAudioConverter(from: inputFormat, to: outFormat)
 
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] inBuf, _ in
@@ -269,7 +260,7 @@ final class AudioRecorder {
                 DebugLog.log("Audio: no usable input after config change — capture stalled")
                 return
             }
-            self.converter = AVAudioConverter(from: Self.converterSource(for: inputFormat), to: outFormat)
+            self.converter = AVAudioConverter(from: inputFormat, to: outFormat)
             input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] inBuf, _ in
                 self?.process(inBuf)
             }
@@ -283,31 +274,8 @@ final class AudioRecorder {
         }
     }
 
-    /// Голосовая обработка на MacBook отдаёт по каналу на каждый микрофон массива (5),
-    /// и во всех один и тот же обработанный звук. AVAudioConverter сводить такую раскладку
-    /// не умеет — выдаёт тишину. Поэтому конвертер строится от моно того же формата, а из
-    /// буфера берётся первый канал.
-    private static func converterSource(for format: AVAudioFormat) -> AVAudioFormat {
-        guard format.channelCount > 1 else { return format }
-        return AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: format.sampleRate,
-                             channels: 1, interleaved: false) ?? format
-    }
-
-    private static func firstChannel(_ buf: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
-        guard buf.format.channelCount > 1 else { return buf }
-        guard let src = buf.floatChannelData,
-              let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: buf.format.sampleRate,
-                                      channels: 1, interleaved: false),
-              let mono = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: buf.frameLength),
-              let dst = mono.floatChannelData else { return nil }
-        mono.frameLength = buf.frameLength
-        dst[0].update(from: src[0], count: Int(buf.frameLength))
-        return mono
-    }
-
-    private func process(_ rawBuf: AVAudioPCMBuffer) {
-        guard let converter, let outFormat = converterOutputFormat,
-              let inBuf = Self.firstChannel(rawBuf) else { return }
+    private func process(_ inBuf: AVAudioPCMBuffer) {
+        guard let converter, let outFormat = converterOutputFormat else { return }
 
         let ratio = outFormat.sampleRate / inBuf.format.sampleRate
         let outCapacity = AVAudioFrameCount(Double(inBuf.frameLength) * ratio + 16)
@@ -364,65 +332,6 @@ final class AudioRecorder {
     /// while recording continues.
     func currentSamples() -> [Float] {
         bufferQueue.sync { buffer }
-    }
-
-    /// Шумоподавление macOS: inputNode переключается на голосовой блок (AUVoiceProcessingIO)
-    /// с подавлением шума и автоусилением. Только при остановленном движке. Приглушение
-    /// чужого звука выключено — для этого есть своя настройка «Приглушать звук».
-    private func applyVoiceProcessing(_ on: Bool) {
-        let input = engine.inputNode
-        guard input.isVoiceProcessingEnabled != on else { return }
-        if !on {
-            // Обратно на обычный вход движок не переключается: после
-            // setVoiceProcessingEnabled(false) вход отдаёт формат 0 Гц («No active
-            // microphone input found»). Голосовой блок отпускаем и берём новый движок.
-            try? input.setVoiceProcessingEnabled(false)
-            engine = AVAudioEngine()
-            DebugLog.log("Audio: шумоподавление macOS выключено (движок пересоздан)")
-            return
-        }
-        do {
-            try input.setVoiceProcessingEnabled(on)
-            if on {
-                input.voiceProcessingOtherAudioDuckingConfiguration =
-                    AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: false, duckingLevel: .min)
-            }
-            DebugLog.log("Audio: шумоподавление macOS \(on ? "включено" : "выключено")")
-        } catch {
-            DebugLog.log("Audio: шумоподавление macOS — не удалось \(on ? "включить" : "выключить"): \(error.localizedDescription)")
-        }
-    }
-
-    /// Отладка (`--noise-test`): по `seconds` с шумоподавлением и без, только уровни —
-    /// звук никуда не сохраняется. Возвращает строки отчёта.
-    func noiseTest(seconds: Double) -> [String] {
-        var report: [String] = []
-        for on in [false, true, false] {
-            AppSettings.shared.noiseSuppression = on
-            do {
-                try runEngineOp(timeout: 6) { try self.startEngineOnQueue() }
-            } catch {
-                report.append("\(on ? "С шумоподавлением" : "Без шумоподавления"): движок не запустился — \(error.localizedDescription)")
-                continue
-            }
-            let fmt = engine.inputNode.inputFormat(forBus: 0)
-            bufferQueue.sync { buffer.removeAll(); mode = .recording }
-            Thread.sleep(forTimeInterval: seconds)
-            let samples = bufferQueue.sync { () -> [Float] in mode = .idle; return buffer }
-            engineQueue.sync { self.stopEngineOnQueue() }
-            let frame = Int(Self.targetSampleRate / 10)
-            var levels: [Float] = stride(from: 0, to: max(0, samples.count - frame), by: frame).map { k in
-                var sum: Float = 0
-                for v in samples[k..<k + frame] { sum += v * v }
-                return (sum / Float(frame)).squareRoot()
-            }
-            levels.sort()
-            func q(_ p: Double) -> Float { levels.isEmpty ? 0 : levels[min(levels.count - 1, Int(Double(levels.count) * p))] }
-            let db = { (x: Float) in x > 0 ? String(format: "%.0f дБ", 20 * log10(x)) : "тишина" }
-            report.append("\(on ? "С шумоподавлением " : "Без шумоподавления"): формат \(Int(fmt.sampleRate)) Гц × \(fmt.channelCount) кан.; "
-                + "фон (10%) \(db(q(0.1))), медиана \(db(q(0.5))), громкие (90%) \(db(q(0.9))); кадров \(levels.count)")
-        }
-        return report
     }
 
     /// Route `AVAudioEngine`'s inputNode through a specific CoreAudio device.

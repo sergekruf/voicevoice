@@ -389,20 +389,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             exit(0)
         }
 
-        // Скрытый отладочный режим: `VoiceVoice --noise-test [секунды]` — уровни фона с
-        // шумоподавлением macOS и без (звук не сохраняется). Настройку пользователя не меняет.
-        if let idx = CommandLine.arguments.firstIndex(of: "--noise-test") {
-            let secs = CommandLine.arguments.dropFirst(idx + 1).first.flatMap(Double.init) ?? 3
-            DispatchQueue.global().async {
-                let saved = AppSettings.shared.noiseSuppression
-                let report = AudioRecorder().noiseTest(seconds: secs)
-                AppSettings.shared.noiseSuppression = saved
-                report.forEach { print("NOISE-TEST \($0)") }
-                exit(0)
-            }
-            return
-        }
-
         // Скрытый отладочный режим: `VoiceVoice --paste-test "текст" only=<bundle id> [moved]` —
         // через 4 с вставляет текст (как после диктовки) и печатает исход и содержимое
         // буфера. Вставляет ТОЛЬКО если активно указанное приложение — иначе текст ушёл бы
