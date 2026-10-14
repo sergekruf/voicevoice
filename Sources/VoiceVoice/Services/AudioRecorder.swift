@@ -19,7 +19,7 @@ final class AudioRecorder {
     /// Читать/менять ТОЛЬКО под bufferQueue.
     private var mode: Mode = .idle
 
-    private let engine = AVAudioEngine()
+    private var engine = AVAudioEngine()   // пересоздаётся после выключения шумоподавления
     private var converter: AVAudioConverter?
     private var converterOutputFormat: AVAudioFormat?
     private var buffer: [Float] = []
@@ -372,6 +372,15 @@ final class AudioRecorder {
     private func applyVoiceProcessing(_ on: Bool) {
         let input = engine.inputNode
         guard input.isVoiceProcessingEnabled != on else { return }
+        if !on {
+            // Обратно на обычный вход движок не переключается: после
+            // setVoiceProcessingEnabled(false) вход отдаёт формат 0 Гц («No active
+            // microphone input found»). Голосовой блок отпускаем и берём новый движок.
+            try? input.setVoiceProcessingEnabled(false)
+            engine = AVAudioEngine()
+            DebugLog.log("Audio: шумоподавление macOS выключено (движок пересоздан)")
+            return
+        }
         do {
             try input.setVoiceProcessingEnabled(on)
             if on {
@@ -388,7 +397,7 @@ final class AudioRecorder {
     /// звук никуда не сохраняется. Возвращает строки отчёта.
     func noiseTest(seconds: Double) -> [String] {
         var report: [String] = []
-        for on in [false, true] {
+        for on in [false, true, false] {
             AppSettings.shared.noiseSuppression = on
             do {
                 try runEngineOp(timeout: 6) { try self.startEngineOnQueue() }
