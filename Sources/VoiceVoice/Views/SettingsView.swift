@@ -124,6 +124,15 @@ struct SettingsView: View {
                     // Тёплый движок привязан к устройству — перепривязываем сразу.
                     AppController.shared.restartWarmListening()
                 }
+                Toggle(isOn: $settings.noiseSuppression) {
+                    HStack(spacing: 4) {
+                        Text("Шумоподавление (кафе, улица)")
+                        HelpHint(text: "Голосовая обработка macOS, как в FaceTime и Zoom: шум, музыка и чужие разговоры вырезаются до распознавания. Помогает в шумных местах при записи со встроенного микрофона. Когда включено, в Пункте управления → «Режим микрофона» можно выбрать для VoiceVoice «Изоляцию голоса» — самое сильное подавление. В тишине включать незачем.")
+                    }
+                }
+                .onChange(of: settings.noiseSuppression) { _, _ in
+                    AppController.shared.restartWarmListening()
+                }
                 HStack {
                     Button("Обновить список") { reloadInputDevices() }
                     HelpHint(text: "Пересканировать список доступных микрофонов. Полезно, если подключили новое устройство уже после открытия настроек.")
