@@ -24,12 +24,15 @@ enum DictionaryAudit {
         case rejected        = "вы уже отклоняли эту замену"
         case punctuation     = "в замене есть знак препинания"
         case selfReplacement = "замена слова на само себя"
+        case numbers         = "меняет число — сработает на любом таком числе"
+        case conflict        = "для этих же слов есть другая замена"
+        case chain           = "замена сама исправляется другим правилом"
 
         /// Насколько уверенно можно предлагать удаление (для сортировки списка).
         var severity: Int {
             switch self {
-            case .selfReplacement, .duplicate: return 3
-            case .rejected, .punctuation: return 2
+            case .selfReplacement, .duplicate, .numbers: return 3
+            case .rejected, .punctuation, .conflict, .chain: return 2
             case .realWord: return 1
             }
         }
@@ -47,6 +50,11 @@ enum DictionaryAudit {
     /// уверенные — первыми.
     static func audit(_ entries: [CorrectionEntry]) -> [Finding] {
         var seen = Set<String>()
+        var rightsByWrong: [String: Set<String>] = [:]
+        for e in entries where e.contextBefore == nil {
+            rightsByWrong[normalized(e.wrong), default: []].insert(normalized(e.right))
+        }
+        let wrongs = Set(entries.filter { $0.contextBefore == nil }.map { normalized($0.wrong) })
         var findings: [Finding] = []
         for entry in entries {
             var issues: [Issue] = []
@@ -55,10 +63,20 @@ enum DictionaryAudit {
             seen.insert(key)
 
             if entry.rejectedCount > 0 { issues.append(.rejected) }
-            if let last = entry.right.trimmingCharacters(in: .whitespaces).last,
-               ".,;:!?".contains(last) { issues.append(.punctuation) }
+            let right = entry.right.trimmingCharacters(in: .whitespaces)
+            if let last = right.last, ".,;:!?-–—".contains(last) { issues.append(.punctuation) }
+            else if right.contains("\"") { issues.append(.punctuation) }
             if normalized(entry.wrong) == normalized(entry.right) { issues.append(.selfReplacement) }
-            if isRealRussian(entry.wrong), !looksLikeProperNameFix(entry) { issues.append(.realWord) }
+            if changesNumber(wrong: entry.wrong, right: entry.right) { issues.append(.numbers) }
+            if entry.contextBefore == nil, (rightsByWrong[normalized(entry.wrong)]?.count ?? 0) > 1 {
+                issues.append(.conflict)
+            }
+            if wrongs.contains(normalized(entry.right)), normalized(entry.right) != normalized(entry.wrong) {
+                issues.append(.chain)
+            }
+            if isRealRussian(entry.wrong), !looksLikeProperNameFix(entry), !isSpacingFix(entry) {
+                issues.append(.realWord)
+            }
 
             if !issues.isEmpty {
                 findings.append(Finding(entry: entry, issues: issues))
@@ -92,37 +110,63 @@ enum DictionaryAudit {
         return false
     }
 
+    /// Левая часть — одно число, и замена меняет его значение («50» → «60», «56» →
+    /// «5.6»): правило сработает на каждом таком числе в любой диктовке. Снятие пробела
+    /// между разрядами («1 380» → «1380») — не замечание.
+    static func changesNumber(wrong: String, right: String) -> Bool {
+        let w = wrong.filter { !$0.isWhitespace }
+        guard !w.isEmpty, w.allSatisfy({ $0.isNumber || ".,".contains($0) }),
+              w.contains(where: \.isNumber) else { return false }
+        return w != right.filter { !$0.isWhitespace }
+    }
+
+    /// Склейка или расклейка тех же букв: «колонку и того» → «колонку итого», «до
+    /// хрена» → «дохрена». Слова слева настоящие, но правило срабатывает только на всю
+    /// фразу целиком — чужие тексты оно не портит.
+    static func isSpacingFix(_ entry: CorrectionEntry) -> Bool {
+        let squash = { (s: String) in s.lowercased().filter { $0.isLetter || $0.isNumber } }
+        return squash(entry.wrong) == squash(entry.right)
+    }
+
     private static func normalized(_ s: String) -> String {
         s.lowercased().trimmingCharacters(in: .whitespaces)
     }
 
-    /// Все слова фразы есть в русском словаре macOS. Короткие токены (≤3 букв)
-    /// орфограф пропускает без проверки, поэтому считаем их аббревиатурами
-    /// («влк», «бпл») — то есть законной целью для замены.
+    /// Все слова фразы есть в русском словаре macOS. Короткие слова тоже проверяются:
+    /// раньше всё до 3 букв считалось аббревиатурой, и «под» → «по», «кот» → «клод»,
+    /// «в шапке» → «в папке» проходили ревизию. Орфограф отличает «под», «кот», «жду»
+    /// от «бпл», «тод», «сбс» (проверено 14.10).
     static func isRealRussian(_ phrase: String) -> Bool {
         // Знаки препинания — не слова («, какое-то» раньше проходило как не-слово из-за
         // запятой); «какое-то», «где-нибудь» проверяем по основе до частицы.
+        let checker = NSSpellChecker.shared
+        func known(_ w: String) -> Bool {
+            checker.checkSpelling(of: w, startingAt: 0, language: "ru", wrap: false,
+                                  inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
+        }
         var words: [String] = []
         for token in phrase.split(separator: " ") {
+            // «1се», «20б» — с цифрой это не слово, а ослышка обозначения.
+            if token.contains(where: \.isNumber) { return false }
             var parts = token.split(separator: "-").map { String($0.filter { $0.isLetter }) }
                 .filter { !$0.isEmpty }
             if parts.count > 1, let last = parts.last,
                ["то", "либо", "нибудь", "ка", "таки", "де"].contains(last.lowercased()) {
                 parts.removeLast()
+            } else if parts.count > 1 {
+                // «вин-системе»: части — слова, а составное — ослышка (орфограф проверяет
+                // такое слово по частям, поэтому целиком его не спросить).
+                return false
             }
             words += parts
         }
         guard !words.isEmpty else { return false }
-        let checker = NSSpellChecker.shared
         for word in words {
             let letters = word.filter { $0.isLetter }
-            guard letters.count > 3 else { return false }
             // Кириллица: латиницу русским словарём не проверить, а англицизмы
             // («prime», «unity») в словаре автозамен обычно и есть цель правки.
             guard letters.allSatisfy({ $0.isCyrillic }) else { return false }
-            let range = checker.checkSpelling(of: letters, startingAt: 0, language: "ru",
-                                              wrap: false, inSpellDocumentWithTag: 0, wordCount: nil)
-            if range.location != NSNotFound { return false }   // слова нет в словаре
+            if !known(letters) { return false }   // слова нет в словаре
         }
         return true
     }
