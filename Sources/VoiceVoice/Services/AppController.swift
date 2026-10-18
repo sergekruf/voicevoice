@@ -78,6 +78,7 @@ final class AppController: ObservableObject {
         }
         hotkeys.onPress = { [weak self] in self?.handlePress() }
         hotkeys.onRelease = { [weak self] in self?.handleRelease() }
+        hotkeys.onCombo = { [weak self] in self?.handleHotkeyCombo() }
 
         // Show / hide the loading indicator automatically as the ACTIVE engine's state
         // changes. Each observer ignores changes when its engine isn't the active one,
@@ -489,6 +490,17 @@ final class AppController: ObservableObject {
             return
         }
         finishRecording()
+    }
+
+    /// Fn нажата вместе с другой клавишей (Fn + ⌃, Fn + стрелка) — это системное
+    /// сочетание. Запись уже началась (на нажатии ещё не известно, будет ли сочетание) —
+    /// отменяем без вставки. Свободную запись — только если она включилась этим же
+    /// нажатием (сочетание сразу после короткого нажатия Fn сошло за двойное): дальше в
+    /// ней Fn не удерживается, и сочетаний быть не может.
+    private func handleHotkeyCombo() {
+        guard case .recording = state else { return }
+        if tapPhase == .handsFree, let s = handsFreeStartedAt, Date().timeIntervalSince(s) > 0.5 { return }
+        cancelDictation(reason: "сочетание с клавишей диктовки")
     }
 
     // MARK: - Свободная запись

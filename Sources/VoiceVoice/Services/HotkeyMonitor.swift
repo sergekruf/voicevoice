@@ -12,10 +12,17 @@ final class HotkeyMonitor {
 
     var onPress: (() -> Void)?
     var onRelease: (() -> Void)?
+    /// Клавиша диктовки нажата в сочетании с другой (Fn + ⌃, Fn + стрелка…) — это
+    /// системное сочетание, а не диктовка: начатую запись нужно отменить.
+    var onCombo: (() -> Void)?
 
     private var globalMonitor: Any?
     private var localMonitor: Any?
+    private var keyGlobalMonitor: Any?
+    private var keyLocalMonitor: Any?
     private var isDown = false
+    /// Текущее нажатие — часть сочетания: диктовки нет, отпускание игнорируется.
+    private var comboSuppressed = false
     private var currentHotkey: HotkeyKind = .fn
 
     private init() {}
@@ -62,6 +69,18 @@ final class HotkeyMonitor {
             return event
         }
 
+        // Обычная клавиша, пока зажата клавиша диктовки, — сочетание (Fn + F1, Fn + ←,
+        // Fn + E). У Caps Lock удержания нет — там сочетаний не ловим.
+        if hotkey != .capsLock {
+            keyGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] _ in
+                self?.otherKeyWhileDown()
+            }
+            keyLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                self?.otherKeyWhileDown()
+                return event
+            }
+        }
+
         if globalMonitor == nil {
             DebugLog.log("Hotkey: GLOBAL monitor returned nil — Accessibility actually denied. Toggle off/on in System Settings.")
         } else {
@@ -76,11 +95,15 @@ final class HotkeyMonitor {
     }
 
     func stop() {
-        if let m = globalMonitor { NSEvent.removeMonitor(m) }
-        if let m = localMonitor { NSEvent.removeMonitor(m) }
+        for m in [globalMonitor, localMonitor, keyGlobalMonitor, keyLocalMonitor].compactMap({ $0 }) {
+            NSEvent.removeMonitor(m)
+        }
         globalMonitor = nil
         localMonitor = nil
+        keyGlobalMonitor = nil
+        keyLocalMonitor = nil
         isDown = false
+        comboSuppressed = false
     }
 
     func reconfigure(hotkey: HotkeyKind) {
@@ -99,11 +122,15 @@ final class HotkeyMonitor {
         case .fn:
             // The Fn / 🌐 key fires flagsChanged with keyCode 63.
             if keyCode == 63 {
-                updateState(down: flags.contains(.function))
+                updateState(down: flags.contains(.function), otherModifiers: flags.intersection([.command, .control, .option, .shift]))
+            } else if Self.modifierKeyCodes.contains(keyCode) {
+                otherModifierChanged()
             }
         case .rightOption:
             if keyCode == 61 {
-                updateState(down: flags.contains(.option))
+                updateState(down: flags.contains(.option), otherModifiers: flags.intersection([.command, .control, .shift]))
+            } else if Self.modifierKeyCodes.contains(keyCode) || keyCode == 63 {
+                otherModifierChanged()
             }
         case .capsLock:
             // flagsChanged для Caps Lock отражает состояние ЗАМКА, а не физической
@@ -137,15 +164,47 @@ final class HotkeyMonitor {
         IOHIDSetModifierLockState(connect, Int32(kIOHIDCapsLockState), on)
     }
 
-    private func updateState(down: Bool) {
+    /// ⌘ ⇧ ⌥ ⌃ (левые и правые). Caps Lock и Fn сюда не входят.
+    private static let modifierKeyCodes: Set<Int> = [54, 55, 56, 60, 58, 61, 59, 62]
+
+    private func updateState(down: Bool, otherModifiers: NSEvent.ModifierFlags = []) {
         if down && !isDown {
             isDown = true
+            // Fn нажата, когда уже зажат ⌃/⌘/⌥/⇧, — это сочетание, диктовку не начинаем.
+            if !otherModifiers.isEmpty {
+                comboSuppressed = true
+                DebugLog.log("Hotkey: нажата вместе с модификаторами — сочетание, не диктовка")
+                return
+            }
             DebugLog.log("Hotkey: PRESS fired")
             DispatchQueue.main.async { [weak self] in self?.onPress?() }
         } else if !down && isDown {
             isDown = false
+            if comboSuppressed {
+                comboSuppressed = false
+                DebugLog.log("Hotkey: отпущена после сочетания — без реакции")
+                return
+            }
             DebugLog.log("Hotkey: RELEASE fired")
             DispatchQueue.main.async { [weak self] in self?.onRelease?() }
         }
+    }
+
+    /// Пока зажата клавиша диктовки, нажали ⌃/⌘/⌥/⇧ — сочетание.
+    private func otherModifierChanged() {
+        guard isDown, !comboSuppressed else { return }
+        markCombo("модификатор")
+    }
+
+    /// Пока зажата клавиша диктовки, нажали обычную клавишу — сочетание.
+    private func otherKeyWhileDown() {
+        guard isDown, !comboSuppressed else { return }
+        markCombo("клавиша")
+    }
+
+    private func markCombo(_ what: String) {
+        comboSuppressed = true
+        DebugLog.log("Hotkey: сочетание (\(what)) — запись отменяется")
+        DispatchQueue.main.async { [weak self] in self?.onCombo?() }
     }
 }
