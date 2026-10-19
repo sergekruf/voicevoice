@@ -6,6 +6,9 @@ final class HUDManager {
     static let shared = HUDManager()
 
     private var centerOverlayPanel: NSPanel?
+    /// Индикатор записи должен быть виден: при смене рабочего стола выводим его заново.
+    private var overlayWanted = false
+    private var spaceObserver: NSObjectProtocol?
 
     private var resultPanel: NSPanel?
     private var resultDismissTask: DispatchWorkItem?
@@ -40,10 +43,37 @@ final class HUDManager {
         }
         positionBottomCenter(centerOverlayPanel, offsetY: 24)
         centerOverlayPanel?.orderFrontRegardless()
+        overlayWanted = true
+        observeSpaceChanges()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self, self.overlayWanted, let p = self.centerOverlayPanel else { return }
+            DebugLog.log("HUD: индикатор записи — на текущем столе: \(p.isOnActiveSpace), видим: \(p.occlusionState.contains(.visible)), рамка \(p.frame.integral)")
+        }
     }
 
     private func hideRecordingOverlay() {
+        overlayWanted = false
         centerOverlayPanel?.orderOut(nil)
+    }
+
+    /// Индикатор помечен «на всех рабочих столах» (`canJoinAllSpaces`), но пользователь
+    /// видел его только на одном столе из двух. Подстраховка: при переключении стола, пока
+    /// идёт запись, индикатор выводится заново на текущий; в журнал — видит ли его macOS.
+    private func observeSpaceChanges() {
+        guard spaceObserver == nil else { return }
+        spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { _ in
+            Task { @MainActor in HUDManager.shared.overlayAfterSpaceChange() }
+        }
+    }
+
+    private func overlayAfterSpaceChange() {
+        guard overlayWanted, let panel = centerOverlayPanel else { return }
+        let before = panel.isOnActiveSpace
+        positionBottomCenter(panel, offsetY: 24)
+        panel.orderFrontRegardless()
+        DebugLog.log("HUD: смена рабочего стола во время записи — индикатор на этом столе: был \(before), стал \(panel.isOnActiveSpace), видим: \(panel.occlusionState.contains(.visible))")
     }
 
     // MARK: - Result HUD
