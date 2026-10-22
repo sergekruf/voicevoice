@@ -254,11 +254,26 @@ final class TextChangeWatcher {
     // MARK: - Diff learning
 
     private func learnFromDiff(pasted: String, edited: String) {
+        var learned: [(wrong: String, right: String)] = []
+        for block in Self.editBlocks(pasted: pasted, edited: edited) {
+            record(wrong: block.wrong, right: block.right, into: &learned)
+        }
+
+        if !learned.isEmpty {
+            DebugLog.log("Watcher: learned \(learned.count) — \(learned.map { "\($0.wrong)→\($0.right)" }.joined(separator: ", "))")
+            HUDManager.shared.showLearned(corrections: learned)
+        }
+    }
+
+    /// Правки «было → стало» между вставленным и исправленным текстом — по блокам
+    /// подряд идущих изменённых слов. Общая для слежения за полем и обучения по снимку
+    /// окна (ScreenLearner).
+    static func editBlocks(pasted: String, edited: String) -> [(wrong: String, right: String)] {
         let oldTokens = Tokenizer.tokenize(pasted)
         let newTokens = Tokenizer.tokenize(edited)
         let ops = DiffEngine.diff(oldTokens, newTokens)
 
-        var learned: [(wrong: String, right: String)] = []
+        var blocks: [(wrong: String, right: String)] = []
         var i = 0
         while i < ops.count {
             // Skip equal runs.
@@ -309,7 +324,7 @@ final class TextChangeWatcher {
 
             if deletedWords.isEmpty || insertedTokens.isEmpty { continue }
 
-            let insertedString = collapseSpaces(insertedTokens.map { $0.text }.joined())
+            let insertedString = Self.collapseSpaces(insertedTokens.map { $0.text }.joined())
             if insertedString.isEmpty { continue }
 
             // Always store the whole edited block as a single phrase entry. Splitting
@@ -318,13 +333,9 @@ final class TextChangeWatcher {
             // which is wrong. The phrase "клод кодом" → "Claude Code" only applies when both
             // words appear together.
             let deletedPhrase = deletedWords.joined(separator: " ")
-            record(wrong: deletedPhrase, right: insertedString, into: &learned)
+            blocks.append((wrong: deletedPhrase, right: insertedString))
         }
-
-        if !learned.isEmpty {
-            DebugLog.log("Watcher: learned \(learned.count) — \(learned.map { "\($0.wrong)→\($0.right)" }.joined(separator: ", "))")
-            HUDManager.shared.showLearned(corrections: learned)
-        }
+        return blocks
     }
 
     private func record(wrong: String, right: String, into learned: inout [(wrong: String, right: String)]) {
@@ -428,7 +439,7 @@ final class TextChangeWatcher {
         s.unicodeScalars.contains { ($0.value >= 0x41 && $0.value <= 0x5A) || ($0.value >= 0x61 && $0.value <= 0x7A) }
     }
 
-    private func collapseSpaces(_ s: String) -> String {
+    private static func collapseSpaces(_ s: String) -> String {
         var out = s
         while out.contains("  ") { out = out.replacingOccurrences(of: "  ", with: " ") }
         return out.trimmingCharacters(in: .whitespaces)

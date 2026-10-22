@@ -198,6 +198,26 @@ struct SettingsView: View {
                     }
                 }
 
+                Toggle(isOn: $settings.screenLearning) {
+                    HStack(spacing: 4) {
+                        Text("Учиться на правках по снимку окна (MAX, Bitrix24)")
+                        HelpHint(text: "В MAX, Bitrix24, Chrome и других приложениях, где поле ввода не прочитать, правки обычным способом не видны. Если включено, после отправки сообщения (Enter) VoiceVoice снимает окно этого приложения, распознаёт на снимке текст и находит ваше сообщение. Если вы что-то исправили, появится предложение «Выучить?» — в словарь пара попадает только по кнопке. Снимок никуда не сохраняется и не отправляется. Нужно разрешение «Запись экрана».")
+                    }
+                }
+                .onChange(of: settings.screenLearning) { _, on in
+                    guard on else { ScreenLearner.shared.stop(); return }
+                    if !ScreenLearner.hasPermission { _ = CGRequestScreenCaptureAccess() }
+                    ScreenLearner.shared.warmUp()
+                }
+                if settings.screenLearning && !ScreenLearner.hasPermission {
+                    HStack {
+                        Text("Нет разрешения «Запись экрана»").foregroundStyle(.orange)
+                        Button("Открыть настройки") {
+                            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+                        }
+                    }
+                    .font(.system(size: 12))
+                }
                 Toggle(isOn: $settings.autoLearnCorrections) {
                     HStack(spacing: 4) {
                         Text("Автодобавление исправлений в словарь")

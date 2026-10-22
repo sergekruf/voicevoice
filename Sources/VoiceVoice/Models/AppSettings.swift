@@ -133,6 +133,9 @@ final class AppSettings: ObservableObject {
     /// If true (default), after a verified paste we monitor the focused field for ~5 min
     /// and learn user edits into the dictionary as wrong→right corrections.
     @AppStorage("autoLearnCorrections") var autoLearnCorrections: Bool = true
+    /// Обучение по снимку окна (ScreenLearner): в MAX, Bitrix24, Chrome правки видны
+    /// только на экране. Нужно разрешение «Запись экрана».
+    @AppStorage("screenLearning") var screenLearning: Bool = false
     /// Автопроверка словаря правок: ревизия (что пора удалить) + разбор диктовок
     /// (что стоит добавить). Ничего не меняет сама — показывает тост с находками.
     @AppStorage("dictionaryCheckSchedule") var dictionaryCheckScheduleRaw: String =

@@ -134,6 +134,7 @@ final class AppController: ObservableObject {
         SystemInputGuard.shared.applySetting()
         startDictionaryCheckWatch()
         QuickFixService.shared.start()
+        ScreenLearner.shared.warmUp()
         Self.trashRemovedFeatureModels()
     }
 
@@ -684,6 +685,12 @@ final class AppController: ObservableObject {
                         HUDManager.shared.showClipboardNotice(record: record, outcome: outcome)
                     default:
                         HUDManager.shared.showResult(record: record)
+                    }
+                    // Поле не прочитать (MAX, Bitrix24) — правки ищем на снимке окна после отправки.
+                    if outcome == .pastedNoAutoLearn || outcome == .pastedKeptInClipboard {
+                        ScreenLearner.shared.watch(pastedText: appliedText,
+                                                   app: NSWorkspace.shared.frontmostApplication,
+                                                   appliedSubstitutions: self.lastSubstitutions)
                     }
                     if outcome == .pasted {
                         TextChangeWatcher.shared.startWatching(

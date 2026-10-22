@@ -14,6 +14,7 @@ final class HUDManager {
     private var resultDismissTask: DispatchWorkItem?
 
     private var learnedPanel: NSPanel?
+    private var screenLearnPanel: NSPanel?
     private var dictionaryCheckPanel: NSPanel?
     private var learnedDismissTask: DispatchWorkItem?
 
@@ -104,6 +105,28 @@ final class HUDManager {
         }
         let kept = outcome == .pastedKeptInClipboard
         present(view: NoFieldHint(kept: kept), ref: &resultPanel, size: NSSize(width: 520, height: 90), autohide: 6.0)
+    }
+
+    // MARK: - Обучение по снимку окна
+
+    /// Пары, найденные на снимке окна (ScreenLearner). Ответ на ваше же действие и с
+    /// кнопками — поэтому и в тихом режиме; без ответа за 15 с ничего не учится.
+    func showScreenLearnCandidates(pairs: [(wrong: String, right: String)], appName: String) {
+        var panelRef: NSPanel?
+        let view = ScreenLearnToast(pairs: pairs, appName: appName, onAccept: { [weak self] in
+            for p in pairs {
+                CorrectionStore.shared.recordConfirmation(wrong: p.wrong, right: p.right, contextBefore: nil)
+            }
+            DebugLog.log("ScreenLearn: выучено по кнопке — \(pairs.map { "\($0.wrong)→\($0.right)" }.joined(separator: ", "))")
+            panelRef?.orderOut(nil)
+            self?.showLearned(corrections: pairs)
+        }, onDismiss: {
+            DebugLog.log("ScreenLearn: пользователь отказался")
+            panelRef?.orderOut(nil)
+        })
+        let height = CGFloat(86 + pairs.count * 20)
+        present(view: view, ref: &screenLearnPanel, size: NSSize(width: 520, height: height), autohide: 15.0)
+        panelRef = screenLearnPanel
     }
 
     // MARK: - Learned-correction toast

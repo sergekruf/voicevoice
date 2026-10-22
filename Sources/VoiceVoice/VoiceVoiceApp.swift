@@ -376,6 +376,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             exit(0)
         }
 
+        // Скрытый отладочный режим: `VoiceVoice --screenmatch-test` — поиск отправленного
+        // сообщения среди строк, распознанных на снимке (ScreenLearner.bestMatch), без снимка.
+        if CommandLine.arguments.contains("--screenmatch-test") {
+            let pasted = "Эти три можно либо удалить, либо скинуть ему данные по тому, сколько корабов и что на каком едет."
+            let screen: [(text: String, confidence: Float)] = [
+                ("Селимханов Азим", 0.9), ("12:04", 0.8), ("Привет, по поставке на Коледино всё готово?", 0.95),
+                ("Эти три можно либо удалить, либо скинуть ему", 0.97),
+                ("данные по тому, сколько коробов и что на каком", 0.96), ("едет.", 0.9), ("12:06 ✓✓", 0.7),
+                ("Написать сообщение...", 0.9),
+            ]
+            if let m = ScreenLearner.bestMatch(pasted: pasted, lines: screen) {
+                print("MATCH сходство \(String(format: "%.2f", m.score)): «\(m.text)»")
+                print("MATCH правки: \(TextChangeWatcher.editBlocks(pasted: pasted, edited: m.text))")
+            } else { print("MATCH не найдено") }
+            let other: [(text: String, confidence: Float)] = [("Совсем другой текст про погоду и обед", 0.9)]
+            print("MATCH чужой текст: \(ScreenLearner.bestMatch(pasted: pasted, lines: other) == nil ? "не найдено — верно" : "НАЙДЕНО — ошибка")")
+            exit(0)
+        }
+
+        // Скрытый отладочный режим: `VoiceVoice --screenlearn-test "вставленный текст" only=<bundle id>`
+        // — через 3 с снимает окно указанного приложения (оно должно быть впереди),
+        // распознаёт и печатает найденные правки. Без записи в словарь.
+        if let idx = CommandLine.arguments.firstIndex(of: "--screenlearn-test"), idx + 1 < CommandLine.arguments.count {
+            let pasted = CommandLine.arguments[idx + 1]
+            let only = CommandLine.arguments.first { $0.hasPrefix("only=") }.map { String($0.dropFirst(5)) }
+            Task { @MainActor in
+                if !CGPreflightScreenCaptureAccess() {
+                    print("SCREENLEARN нет разрешения «Запись экрана» — запрашиваю")
+                    _ = CGRequestScreenCaptureAccess()
+                    exit(1)
+                }
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard let front = NSWorkspace.shared.frontmostApplication, front.bundleIdentifier == only else {
+                    print("SCREENLEARN отменён: впереди \(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?")")
+                    exit(1)
+                }
+                let pairs = await ScreenLearner.findEdits(pasted: pasted, pid: front.processIdentifier)
+                print("SCREENLEARN правки: \(pairs.map { "\($0.wrong) → \($0.right)" })")
+                exit(0)
+            }
+            return
+        }
+
         // Скрытый отладочный режим: `VoiceVoice --audit-dict` — печатает ревизию
         // словаря правок (то же, что кнопка «Ревизия…») и выходит.
         if CommandLine.arguments.contains("--audit-dict") {
