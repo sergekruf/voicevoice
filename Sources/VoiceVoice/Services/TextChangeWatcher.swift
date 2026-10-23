@@ -438,10 +438,35 @@ final class TextChangeWatcher {
         let wCyr = Self.hasCyrillic(wl), rCyr = Self.hasCyrillic(rl)
         let wLat = Self.hasLatin(wl), rLat = Self.hasLatin(rl)
         if (wCyr && rLat && !rCyr) || (wLat && rCyr && !wCyr) { return true }
-        let dist = wl.levenshteinDistance(to: rl)
-        let maxLen = max(wl.count, rl.count)
+        if Self.similarSpelling(wl, rl) { return true }
+        // Латиница: движок пишет английское слово «как слышит» — «VIK» вместо «week»,
+        // «setch» вместо «search». По буквам такие пары далеки, по звучанию — одно слово.
+        if wLat, rLat, !wCyr, !rCyr, Self.similarSpelling(Self.latinSoundKey(wl), Self.latinSoundKey(rl)) {
+            return true
+        }
+        DebugLog.log("Watcher: не учим «\(w)» → «\(r)» — непохоже на ошибку распознавания (другое слово)")
+        return false
+    }
+
+    private static func similarSpelling(_ a: String, _ b: String) -> Bool {
+        let maxLen = max(a.count, b.count)
         guard maxLen > 0 else { return false }
-        return Double(dist) / Double(maxLen) <= 0.5
+        return Double(a.levenshteinDistance(to: b)) / Double(maxLen) <= 0.5
+    }
+
+    /// Грубый ключ звучания английского слова: сходные звуки — одной буквой, удвоения и
+    /// немая «e» на конце убраны. «week» → «vik», «router» → «ruter», «search» → «serk».
+    static func latinSoundKey(_ s: String) -> String {
+        var t = s.lowercased().filter { $0.isLetter }
+        for (from, to) in [("ee", "i"), ("ea", "i"), ("ie", "i"), ("oo", "u"), ("ou", "u"), ("ow", "au"),
+                           ("ph", "f"), ("ck", "k"), ("ch", "k"), ("sh", "s"), ("th", "t"), ("qu", "kv"),
+                           ("w", "v"), ("y", "i"), ("q", "k"), ("x", "ks"), ("c", "k"), ("z", "s")] {
+            t = t.replacingOccurrences(of: from, with: to)
+        }
+        if t.count > 2, t.hasSuffix("e") { t.removeLast() }
+        var out = ""
+        for ch in t where out.last != ch { out.append(ch) }
+        return out
     }
 
     private static func hasCyrillic(_ s: String) -> Bool {
