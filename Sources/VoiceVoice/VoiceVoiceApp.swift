@@ -390,6 +390,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 print("MATCH сходство \(String(format: "%.2f", m.score)): «\(m.text)»")
                 print("MATCH правки: \(TextChangeWatcher.editBlocks(pasted: pasted, edited: m.text))")
             } else { print("MATCH не найдено") }
+            // Правка в последнем и первом слове сообщения, за ним — время отправки.
+            for (p, lines) in [
+                ("Надо будет проверить интеграцию через VIK.",
+                 [("Надо будет проверить интеграцию через VK.", Float(0.95)), ("13:37 ✓✓", Float(0.7)), ("Ок, гляну", Float(0.9))]),
+                ("Клот, посмотри переписку с Аней в чате поддержки.",
+                 [("12:01", Float(0.8)), ("Claude, посмотри переписку с Аней в чате поддержки.", Float(0.95)), ("12:02", Float(0.8))]),
+            ] {
+                if let m = ScreenLearner.bestMatch(pasted: p, lines: lines) {
+                    print("MATCH край: «\(m.text)» → \(TextChangeWatcher.editBlocks(pasted: p, edited: m.text))")
+                } else { print("MATCH край: не найдено") }
+            }
             let other: [(text: String, confidence: Float)] = [("Совсем другой текст про погоду и обед", 0.9)]
             print("MATCH чужой текст: \(ScreenLearner.bestMatch(pasted: pasted, lines: other) == nil ? "не найдено — верно" : "НАЙДЕНО — ошибка")")
             exit(0)

@@ -256,13 +256,37 @@ final class ScreenLearner {
             }
         }
         guard let b = best, b.score >= 0.6 else { return nil }
-        var slice = Array(words[b.start..<(b.start + b.len)])
-        // Хвост участка без совпадений не нужен: он — чужой текст после сообщения.
-        let targetSet = Set(target)
-        while let last = slice.last, !targetSet.contains(last.norm), slice.count > minLen { slice.removeLast() }
-        while let first = slice.first, !targetSet.contains(first.norm), slice.count > minLen { slice.removeFirst() }
+        // Границы сообщения — по выравниванию: сколько слов цели осталось без пары до
+        // первого и после последнего совпадения, столько слов снимка и берём с краёв. Это
+        // правки первого и последнего слова («через VIK» → «через VK»); дальше — чужой
+        // текст (время отправки, следующее сообщение). Раньше края обрезались по
+        // «слова нет в продиктованном» — и исправленное последнее слово отрезалось.
+        let window = Array(words[b.start..<min(total, b.start + maxLen)]).map(\.norm)
+        let pairs = alignedPairs(target, window)
+        guard let firstPair = pairs.first, let lastPair = pairs.last else { return nil }
+        let lo = max(0, b.start + firstPair.1 - firstPair.0)
+        let hi = min(total - 1, b.start + lastPair.1 + (n - 1 - lastPair.0))
+        let slice = Array(words[lo...hi])
         return Match(text: slice.map(\.raw).joined(separator: " "), score: b.score,
                      minConfidence: slice.map(\.conf).min() ?? 0)
+    }
+
+    /// Пары индексов (цель, участок) совпавших слов по LCS, по порядку.
+    nonisolated static func alignedPairs(_ a: [String], _ b: [String]) -> [(Int, Int)] {
+        guard !a.isEmpty, !b.isEmpty else { return [] }
+        var dp = [[Int]](repeating: [Int](repeating: 0, count: b.count + 1), count: a.count + 1)
+        for i in 1...a.count {
+            for j in 1...b.count {
+                dp[i][j] = a[i - 1] == b[j - 1] ? dp[i - 1][j - 1] + 1 : max(dp[i - 1][j], dp[i][j - 1])
+            }
+        }
+        var i = a.count, j = b.count
+        var pairs: [(Int, Int)] = []
+        while i > 0, j > 0 {
+            if a[i - 1] == b[j - 1] { pairs.append((i - 1, j - 1)); i -= 1; j -= 1 }
+            else if dp[i - 1][j] >= dp[i][j - 1] { i -= 1 } else { j -= 1 }
+        }
+        return pairs.reversed()
     }
 
     nonisolated static func normalizedWords(_ s: String) -> [String] {
