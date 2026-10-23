@@ -76,11 +76,26 @@ final class ScreenLearner {
         guard let s = session, NSWorkspace.shared.frontmostApplication?.processIdentifier == s.pid else { return }
         stop()
         DebugLog.log("ScreenLearn: Enter в \(s.appName) — снимаю окно через \(Self.captureDelay) с")
+        propose(pasted: s.text, pid: s.pid, appName: s.appName, appliedRights: s.appliedRights)
+    }
+
+    /// Сообщение только что ушло, а слежение за полем (TextChangeWatcher) не успело
+    /// увидеть правку целиком: Enter нажат сразу после последней буквы. Отправленное
+    /// сообщение в ленте уже полное — читаем его со снимка окна.
+    func learnFromSentMessage(pasted: String, pid: pid_t, appliedSubstitutions: [AppliedSubstitution]) {
+        guard isEnabled, Self.hasPermission else { return }
+        let name = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "?"
+        DebugLog.log("ScreenLearn: правка в \(name) не устоялась до отправки — снимаю окно через \(Self.captureDelay) с")
+        propose(pasted: pasted, pid: pid, appName: name,
+                appliedRights: Set(appliedSubstitutions.map { $0.right.lowercased() }))
+    }
+
+    private func propose(pasted: String, pid: pid_t, appName: String, appliedRights: Set<String>) {
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: UInt64(Self.captureDelay * 1_000_000_000))
-            let pairs = await Self.findEdits(pasted: s.text, pid: s.pid, appliedRights: s.appliedRights)
+            let pairs = await Self.findEdits(pasted: pasted, pid: pid, appliedRights: appliedRights)
             guard !pairs.isEmpty else { return }
-            HUDManager.shared.showScreenLearnCandidates(pairs: pairs, appName: s.appName)
+            HUDManager.shared.showScreenLearnCandidates(pairs: pairs, appName: appName)
         }
     }
 

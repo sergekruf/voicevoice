@@ -45,6 +45,8 @@ final class TextChangeWatcher {
     /// capture mid-typing intermediate junk like "кодоm" while the user is still editing.
     private var pendingChanges: Bool = false
     private var stablePollCount: Int = 0
+    /// Поле очистилось — сообщение отправлено (а не слежение прервано по другой причине).
+    private var messageSent = false
     /// Number of consecutive unchanged polls before committing. With pollInterval = 0.3 this
     /// means ~1.2 seconds of inactivity before the diff is captured — enough for the user to
     /// type a multi-letter correction, but not so long it feels sluggish.
@@ -161,7 +163,13 @@ final class TextChangeWatcher {
             learnFromDiff(pasted: originalPasted, edited: lastEdited)
         } else if pendingChanges {
             DebugLog.log("Watcher: dropping mid-typing pending diff (no stable poll)")
+            // Сообщение ушло сразу после правки — полный текст есть уже только в ленте.
+            if messageSent, !originalPasted.isEmpty {
+                ScreenLearner.shared.learnFromSentMessage(pasted: originalPasted, pid: watchedAppPid,
+                                                          appliedSubstitutions: appliedSubs)
+            }
         }
+        messageSent = false
         pendingChanges = false
 
         pollTimer?.invalidate(); pollTimer = nil
@@ -196,8 +204,12 @@ final class TextChangeWatcher {
             stopWatching()
             return
         }
-        if newText.isEmpty {
+        // После отправки поле пустое — или с одним переносом строки (Claude): это тоже
+        // «отправлено», а не правка. Раньше перенос принимался за новый текст поля, и
+        // правка перед отправкой сравнивалась с пустотой.
+        if newText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             DebugLog.log("Watcher: field empty (message sent?), stopping")
+            messageSent = true
             stopWatching()
             return
         }
