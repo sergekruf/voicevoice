@@ -363,6 +363,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Скрытый отладочный режим: `VoiceVoice --dict-sim` — что словарь правок делает
         // с текстами из истории: точные замены и отдельно — добавленные нечётким сравнением.
+        // Скрытый отладочный режим: `VoiceVoice --number-test` — обработка чисел (NumberNormalizer).
+        if CommandLine.arguments.contains("--number-test") {
+            let cases: [(String, String)] = [
+                ("по номеру: 8 906 805-21-77.", "по номеру: 8 906 805-21-77"),
+                ("звони +7 906 805 21 77 после обеда", "звони +7 906 805 21 77 после обеда"),
+                ("номер 8 (906) 805-21-77", "номер 8 (906) 805-21-77"),
+                ("Переведи 23 500 рублей", "Переведи 23500 рублей"),
+                ("итого 1 425 689 и ещё 3 500", "итого 1425689 и ещё 3500"),
+                ("в 2024 году", "в 2024 году"),
+                ("артикул 8 906 и 7 200 штук", "артикул 8906 и 7200 штук"),
+            ]
+            var ok = 0
+            for (input, expected) in cases {
+                let got = NumberNormalizer.normalize(input)
+                if got == expected { ok += 1 }
+                print("\(got == expected ? "PASS" : "FAIL")  \(got)\(got == expected ? "" : "\n      ожидалось: \(expected)")")
+            }
+            print("\nверно: \(ok)/\(cases.count)")
+            exit(0)
+        }
+
+        // Скрытый отладочный режим: `VoiceVoice --dict-apply файл` — применяет словарь правок
+        // к строкам вида «TRANSCRIBE-TEST id.wav: текст» (вывод --transcribe-test) и печатает
+        // каждую замену с исходным куском: так видно правила, которые портят верный текст
+        // новой модели.
+        if let idx = CommandLine.arguments.firstIndex(of: "--dict-apply"), idx + 1 < CommandLine.arguments.count {
+            let lines = (try? String(contentsOfFile: CommandLine.arguments[idx + 1], encoding: .utf8))?
+                .split(separator: "\n").map(String.init) ?? []
+            for line in lines {
+                guard let colon = line.range(of: ".wav: ") else { continue }
+                let id = String(line[..<colon.lowerBound]).replacingOccurrences(of: "TRANSCRIBE-TEST ", with: "")
+                let text = String(line[colon.upperBound...])
+                let res = CorrectionApplier.shared.apply(to: text, fuzzy: AppSettings.shared.fuzzyMatching)
+                guard !res.substitutions.isEmpty else { continue }
+                let src = Tokenizer.tokenize(text).filter(\.isWord).map(\.text)
+                let dst = Tokenizer.tokenize(res.text).filter(\.isWord).map(\.text)
+                let ops = DiffEngine.diff(Tokenizer.tokenize(text).filter(\.isWord), Tokenizer.tokenize(res.text).filter(\.isWord))
+                var changes: [String] = []
+                var i = 0
+                for op in ops {
+                    switch op {
+                    case .equal: i += 1
+                    case .delete(let t): changes.append("«\(t.text)» → ∅"); i += 1
+                    case .insert(let t): changes.append("∅ → «\(t.text)»")
+                    case .replace(let a, let b): changes.append("«\(a.text)» → «\(b.text)»"); i += 1
+                    }
+                }
+                _ = (src, dst)
+                for s in res.substitutions {
+                    print("DICT \(id)\t\(s.fuzzy ? "нечётко" : "точно")\t\(s.wrong)\t\(s.right)\t\(changes.joined(separator: "; "))\t\(text)")
+                }
+            }
+            exit(0)
+        }
+
         if CommandLine.arguments.contains("--dict-sim") {
             for r in HistoryStore.shared.recent(limit: 1000).reversed() {
                 let exact = CorrectionApplier.shared.apply(to: r.rawText, fuzzy: false)

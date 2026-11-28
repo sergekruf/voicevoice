@@ -288,7 +288,26 @@ enum NumberNormalizer {
     // MARK: - Thousand-separator space collapse
     // "1 425 689" → "1425689", but "2024 года" stays.
 
+    // Телефон не трогаем: GigaAM v4 пишет «8 906 805-21-77», и склейка разрядов делала
+    // из него «8906805-21-77». Номер — 8/+7/7, код из трёх цифр (можно в скобках), затем
+    // 3-2-2 цифры через пробел или дефис.
+    private static let phonePattern = try? NSRegularExpression(
+        pattern: #"(?<![\d+])(?:\+7|8|7)[ \t \-]*\(?\d{3}\)?[ \t \-]*\d{3}[ \t \-]?\d{2}[ \t \-]?\d{2}(?!\d)"#)
+
     private static func collapseThousandsSpaces(_ s: String) -> String {
+        guard let phones = phonePattern else { return collapseRuns(s) }
+        let ns = s as NSString
+        var out = ""
+        var last = 0
+        for m in phones.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
+            out += collapseRuns(ns.substring(with: NSRange(location: last, length: m.range.location - last)))
+            out += ns.substring(with: m.range)
+            last = m.range.location + m.range.length
+        }
+        return out + collapseRuns(ns.substring(from: last))
+    }
+
+    private static func collapseRuns(_ s: String) -> String {
         let pattern = #"(\d)[ \t ]+(\d{3})(?!\d)"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return s }
         var result = s
