@@ -46,7 +46,7 @@ struct RecordingOverlay: View {
     private var previewText: String {
         switch settings.sttEngine {
         case .parakeet: return parakeet.livePreviewText
-        case .gigaAM: return gigaam.livePreviewText
+        case .gigaAM, .gigaAMv4: return gigaam.livePreviewText
         }
     }
 

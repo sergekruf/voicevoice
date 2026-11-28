@@ -10,7 +10,7 @@ struct LoadingIndicator: View {
     private var state: Transcriber.ModelState {
         switch settings.sttEngine {
         case .parakeet: return parakeet.state
-        case .gigaAM: return gigaam.state
+        case .gigaAM, .gigaAMv4: return gigaam.state
         }
     }
 

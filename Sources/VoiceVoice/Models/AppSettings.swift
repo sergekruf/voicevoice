@@ -25,13 +25,21 @@ enum STTEngine: String, CaseIterable, Identifiable {
     case parakeet = "parakeet"
     /// GigaAM-v3 e2e_rnnt — русскоязычная SOTA (пунктуация и нормализация встроены).
     case gigaAM = "gigaAM"
+    /// GigaAM-v4 (ноябрь 2026): тот же движок, другие модели — на ~40% меньше ошибок
+    /// по замерам Сбера, вдвое лучше на IT-терминах и английских словах.
+    case gigaAMv4 = "gigaAMv4"
 
     var id: String { rawValue }
+
+    /// Обе версии GigaAM работают через один GigaAMTranscriber (декодер и joint у них
+    /// одинаковые, отличаются кодировщик и набор кусков слов).
+    var isGigaAM: Bool { self == .gigaAM || self == .gigaAMv4 }
 
     var displayName: String {
         switch self {
         case .parakeet: return "Parakeet TDT v3 (быстрый, 25 языков)"
-        case .gigaAM: return "GigaAM v3 (русский, лучшее качество)"
+        case .gigaAM: return "GigaAM v3 (русский)"
+        case .gigaAMv4: return "GigaAM v4 (русский, новая, тест)"
         }
     }
 
@@ -40,6 +48,7 @@ enum STTEngine: String, CaseIterable, Identifiable {
         switch self {
         case .parakeet: return "Parakeet"
         case .gigaAM: return "GigaAM"
+        case .gigaAMv4: return "GigaAM v4"
         }
     }
 }

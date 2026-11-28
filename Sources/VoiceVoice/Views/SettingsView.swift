@@ -55,7 +55,7 @@ struct SettingsView: View {
     private var activeState: Transcriber.ModelState {
         switch settings.sttEngine {
         case .parakeet: return parakeet.state
-        case .gigaAM: return gigaam.state
+        case .gigaAM, .gigaAMv4: return gigaam.state
         }
     }
 
@@ -71,7 +71,11 @@ struct SettingsView: View {
                 } label: {
                     Text("Движок")
                 }
-                Text("**GigaAM** — лучшее качество на русском, знаки препинания и числа из коробки (только русский). **Parakeet** — самый быстрый, 25 европейских языков; берите, если диктуете не только по-русски. Модель выбранного движка (~400–600 МБ) скачивается при первом выборе.")
+                .onChange(of: settings.sttEngineRaw) { _, _ in
+                    // Сразу грузим модели выбранного движка (v3 ↔ v4 — перезагрузка).
+                    AppController.shared.warmUpIfNeeded()
+                }
+                Text("**GigaAM** — лучшее качество на русском, знаки препинания и числа из коробки (только русский). **GigaAM v4** — новая версия (ноябрь 2026): по замерам Сбера на ~40% меньше ошибок, заметно лучше на IT-терминах и английских словах; пока в тесте. **Parakeet** — самый быстрый, 25 европейских языков; берите, если диктуете не только по-русски. Модель выбранного движка (~400–600 МБ) скачивается при первом выборе.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -87,7 +91,7 @@ struct SettingsView: View {
                     Button("Перезагрузить") {
                         switch settings.sttEngine {
                         case .parakeet: parakeet.reload()
-                        case .gigaAM: gigaam.reload()
+                        case .gigaAM, .gigaAMv4: gigaam.reload()
                         }
                     }
                     HelpHint(text: "Перезагрузить модель в память. Используйте, если столкнулись с подозрительным поведением распознавания (смена движка выше перезагружает модель автоматически).")

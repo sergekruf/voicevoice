@@ -121,7 +121,7 @@ struct DashboardView: View {
     /// Папка модели активного движка: GigaAM — наша, Parakeet — FluidAudio.
     private func hubModelsURL() -> URL {
         switch settings.sttEngine {
-        case .gigaAM: return GigaAMTranscriber.modelDir
+        case .gigaAM, .gigaAMv4: return GigaAMTranscriber.modelDir
         case .parakeet:
             return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
                 .appendingPathComponent("FluidAudio", isDirectory: true)

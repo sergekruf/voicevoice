@@ -56,30 +56,63 @@ final class GigaAMTranscriber: ObservableObject {
 
     private init() {}
 
-    static var modelDir: URL {
+    /// Версия моделей. Цикл декодирования, точный режим, подсказка терминов, стыки — общие:
+    /// декодер и joint у v3 и v4 одних размеров (vocab 1024, LSTM 320, 375 кадров на 15 с).
+    /// Отличаются кодировщик (у v4 — Zapformer) и набор кусков слов (у v4 больше латиницы).
+    enum Version: String {
+        case v3, v4
+
+        var dirName: String { self == .v3 ? "GigaAM" : "GigaAMv4" }
+        var encoderPkg: String { self == .v3 ? "GigaAMv3_rnnt_encoder.mlpackage" : "GigaAMv4_rnnt_encoder.mlpackage" }
+        var decoderPkg: String { self == .v3 ? "GigaAMv3_rnnt_decoder.mlpackage" : "GigaAMv4_rnnt_decoder.mlpackage" }
+        var jointPkg: String { self == .v3 ? "GigaAMv3_rnnt_joint.mlpackage" : "GigaAMv4_rnnt_joint.mlpackage" }
+        var vocabName: String { self == .v3 ? "gigaam_rnnt_vocab.json" : "gigaam_v4_rnnt_vocab.json" }
+        var modelId: String { self == .v3 ? "gigaam-v3-e2e-rnnt" : "gigaam-v4-e2e-rnnt" }
+        // Модели хостятся ассетами отдельного GitHub-релиза (тег без версии приложения —
+        // живёт независимо от релизов кода) и скачиваются при первом выборе движка.
+        var downloadBase: String {
+            "https://github.com/sergekruf/voicevoice/releases/download/"
+                + (self == .v3 ? "gigaam-v3-e2e-rnnt-coreml/" : "gigaam-v4-e2e-rnnt-coreml/")
+        }
+        /// (имя пакета, SHA256 zip-архива)
+        var modelParts: [(pkg: String, sha256: String)] {
+            switch self {
+            case .v3: return [
+                (encoderPkg, "1b7514263ac7960248eb9a55c3ac3f71888165e37df604251bcc022cfcd68365"),
+                (decoderPkg, "85a527462144ea642c9c81892b0fe0b85de4b98c3b026d157188852782e2209b"),
+                (jointPkg, "bf8caee4137a269ad3b51341b974d469c7a6462cf78cd9becd1fd5e4d18a9013"),
+            ]
+            case .v4: return [
+                (encoderPkg, "12e42b420b495a8fd385c0bf40791083c64d17455e033f2cbae495c23df0035f"),
+                (decoderPkg, "69c6ed1f452ebc3ad129e9c53f62c1d65e840383cfc7cf6a915ef26d8c7e2eae"),
+                (jointPkg, "708b22a7a3cedab314aff0e85306d9dce53cddacbea064b9489c3527c17b09e2"),
+            ]
+            }
+        }
+    }
+
+    /// Версия, выбранная в настройках (для замеров — окружение VOICEVOICE_GIGAAM_VERSION).
+    static var activeVersion: Version {
+        if let v = ProcessInfo.processInfo.environment["VOICEVOICE_GIGAAM_VERSION"].flatMap(Version.init) { return v }
+        return AppSettings.shared.sttEngine == .gigaAMv4 ? .v4 : .v3
+    }
+    /// Какая версия загружена сейчас — при смене движка модели перегружаются.
+    private var loadedVersion: Version?
+
+    static var modelDir: URL { modelDir(for: activeVersion) }
+
+    static func modelDir(for version: Version) -> URL {
         // Для сравнения версий модели без подмены установленной: папка из окружения.
         if let dir = ProcessInfo.processInfo.environment["VOICEVOICE_GIGAAM_MODEL_DIR"], !dir.isEmpty {
             return URL(fileURLWithPath: dir)
         }
-        return AppPaths.appSupportDir.appendingPathComponent("models/GigaAM")
+        return AppPaths.appSupportDir.appendingPathComponent("models/" + version.dirName)
     }
 
     /// Модель установлена локально (проверка для UI настроек).
     static var isModelInstalled: Bool {
-        FileManager.default.fileExists(
-            atPath: modelDir.appendingPathComponent("GigaAMv3_rnnt_encoder.mlpackage").path)
+        FileManager.default.fileExists(atPath: modelDir.appendingPathComponent(activeVersion.encoderPkg).path)
     }
-
-    // Модели хостятся ассетами отдельного GitHub-релиза (тег без версии приложения —
-    // живёт независимо от релизов кода) и скачиваются при первом выборе движка.
-    private static let downloadBase = "https://github.com/sergekruf/voicevoice/releases/download/gigaam-v3-e2e-rnnt-coreml/"
-    private static let vocabName = "gigaam_rnnt_vocab.json"
-    /// (имя пакета, SHA256 zip-архива)
-    private static let modelParts: [(pkg: String, sha256: String)] = [
-        ("GigaAMv3_rnnt_encoder.mlpackage", "1b7514263ac7960248eb9a55c3ac3f71888165e37df604251bcc022cfcd68365"),
-        ("GigaAMv3_rnnt_decoder.mlpackage", "85a527462144ea642c9c81892b0fe0b85de4b98c3b026d157188852782e2209b"),
-        ("GigaAMv3_rnnt_joint.mlpackage", "bf8caee4137a269ad3b51341b974d469c7a6462cf78cd9becd1fd5e4d18a9013"),
-    ]
 
     private struct Err: LocalizedError { let m: String; var errorDescription: String? { m } }
     private struct VocabFile: Decodable {
@@ -95,8 +128,14 @@ final class GigaAMTranscriber: ObservableObject {
     }
 
     func ensureLoaded() {
-        if case .ready = state { return }
+        if case .ready = state, loadedVersion == Self.activeVersion { return }
         if loadingTask != nil { return }
+        if case .ready = state {
+            // Движок переключили с v3 на v4 (или обратно) — старые модели не нужны.
+            DebugLog.log("GigaAM: смена версии \(loadedVersion?.rawValue ?? "?") → \(Self.activeVersion.rawValue)")
+            models = nil
+            state = .notLoaded
+        }
         loadingTask = Task { await load() }
     }
 
@@ -110,15 +149,16 @@ final class GigaAMTranscriber: ObservableObject {
 
     private func load() async {
         state = .loading
-        DebugLog.log("GigaAM: load() begin (rnnt)")
+        let version = Self.activeVersion
+        DebugLog.log("GigaAM: load() begin (rnnt \(version.rawValue))")
         do {
-            let dir = Self.modelDir
-            let vocabURL = dir.appendingPathComponent(Self.vocabName)
-            let missing = Self.modelParts.contains {
+            let dir = Self.modelDir(for: version)
+            let vocabURL = dir.appendingPathComponent(version.vocabName)
+            let missing = version.modelParts.contains {
                 !FileManager.default.fileExists(atPath: dir.appendingPathComponent($0.pkg).path)
             } || !FileManager.default.fileExists(atPath: vocabURL.path)
             if missing {
-                try await downloadModel(to: dir)
+                try await downloadModel(version, to: dir)
                 state = .loading
             }
             let vf = try JSONDecoder().decode(VocabFile.self, from: Data(contentsOf: vocabURL))
@@ -133,16 +173,17 @@ final class GigaAMTranscriber: ObservableObject {
             // Энкодер — на ANE; декодер и joint — крошечные сети, которые дёргаются
             // сотни раз за кусок: CPU, чтобы не платить диспатч на ANE за каждый вызов.
             let encoder = try await Self.compileAndLoad(
-                pkg: dir.appendingPathComponent("GigaAMv3_rnnt_encoder.mlpackage"), units: .all)
+                pkg: dir.appendingPathComponent(version.encoderPkg), units: .all)
             let decoder = try await Self.compileAndLoad(
-                pkg: dir.appendingPathComponent("GigaAMv3_rnnt_decoder.mlpackage"), units: .cpuOnly)
+                pkg: dir.appendingPathComponent(version.decoderPkg), units: .cpuOnly)
             let joint = try await Self.compileAndLoad(
-                pkg: dir.appendingPathComponent("GigaAMv3_rnnt_joint.mlpackage"), units: .cpuOnly)
+                pkg: dir.appendingPathComponent(version.jointPkg), units: .cpuOnly)
             models = RNNTModels(encoder: encoder, decoder: decoder, joint: joint)
+            loadedVersion = version
             state = .ready
             AppSettings.shared.lastSuccessfulLoadAt = Date().timeIntervalSince1970
-            AppSettings.shared.lastSuccessfulModelId = "gigaam-v3-e2e-rnnt"
-            DebugLog.log("GigaAM: state=ready (rnnt, vocab=\(vocab.count), blank=\(blankId))")
+            AppSettings.shared.lastSuccessfulModelId = version.modelId
+            DebugLog.log("GigaAM: state=ready (rnnt \(version.rawValue), vocab=\(vocab.count), blank=\(blankId))")
         } catch {
             DebugLog.log("GigaAM: load FAILED — \(error.localizedDescription)")
             state = .error(error.localizedDescription)
@@ -168,11 +209,11 @@ final class GigaAMTranscriber: ObservableObject {
 
     /// Скачивает модель (~400 МБ, с прогрессом в `state`) и словарь с GitHub-релиза,
     /// проверяет SHA256 и распаковывает в `modelDir`.
-    private func downloadModel(to dir: URL) async throws {
-        DebugLog.log("GigaAM: downloading model from GitHub release…")
+    private func downloadModel(_ version: Version, to dir: URL) async throws {
+        DebugLog.log("GigaAM: downloading \(version.rawValue) model from GitHub release…")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
-        guard let vocabRemote = URL(string: Self.downloadBase + Self.vocabName) else {
+        guard let vocabRemote = URL(string: version.downloadBase + version.vocabName) else {
             throw Err(m: "bad model URL")
         }
         let (vocabData, vocabResp) = try await URLSession.shared.data(from: vocabRemote)
@@ -181,9 +222,9 @@ final class GigaAMTranscriber: ObservableObject {
         }
 
         // Три сети по очереди (энкодер ~400 МБ задаёт прогресс, остальные мгновенны).
-        for part in Self.modelParts {
+        for part in version.modelParts {
             guard !FileManager.default.fileExists(atPath: dir.appendingPathComponent(part.pkg).path) else { continue }
-            guard let zipRemote = URL(string: Self.downloadBase + part.pkg + ".zip") else {
+            guard let zipRemote = URL(string: version.downloadBase + part.pkg + ".zip") else {
                 throw Err(m: "bad model URL")
             }
             let tmpZip = try await downloadWithProgress(zipRemote)
@@ -212,7 +253,7 @@ final class GigaAMTranscriber: ObservableObject {
                 }
             }
         }
-        try vocabData.write(to: dir.appendingPathComponent(Self.vocabName))
+        try vocabData.write(to: dir.appendingPathComponent(version.vocabName))
         DebugLog.log("GigaAM: models downloaded and verified")
     }
 

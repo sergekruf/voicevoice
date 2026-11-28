@@ -25,7 +25,7 @@ private struct MenuBarLabel: View {
     private var engineState: Transcriber.ModelState {
         switch settings.sttEngine {
         case .parakeet: return parakeet.state
-        case .gigaAM: return gigaam.state
+        case .gigaAM, .gigaAMv4: return gigaam.state
         }
     }
 
@@ -51,7 +51,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
 
         // Скрытый отладочный режим: `VoiceVoice --transcribe-test a.wav b.wav …` —
-        // прогоняет аудиофайлы через GigaAM (или Parakeet при VOICEVOICE_ENGINE=parakeet) —
+        // прогоняет аудиофайлы через GigaAM (или Parakeet при VOICEVOICE_ENGINE=parakeet;
+        // версию GigaAM — VOICEVOICE_GIGAAM_VERSION=v3/v4, по умолчанию из настроек) —
         // нарезка, стыки, склейка — без микрофона.
         if let idx = CommandLine.arguments.firstIndex(of: "--transcribe-test"),
            idx + 1 < CommandLine.arguments.count {

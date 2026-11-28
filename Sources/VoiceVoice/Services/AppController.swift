@@ -100,7 +100,7 @@ final class AppController: ObservableObject {
         gigaAMObserver = GigaAMTranscriber.shared.$state
             .receive(on: DispatchQueue.main)
             .sink { [weak self] state in
-                guard self?.settings.sttEngine == .gigaAM else { return }
+                guard self?.settings.sttEngine.isGigaAM == true else { return }
                 apply(state)
             }
     }
@@ -245,7 +245,7 @@ final class AppController: ObservableObject {
     private func ensureActiveEngineLoaded() {
         switch settings.sttEngine {
         case .parakeet: ParakeetTranscriber.shared.ensureLoaded()
-        case .gigaAM: GigaAMTranscriber.shared.ensureLoaded()
+        case .gigaAM, .gigaAMv4: GigaAMTranscriber.shared.ensureLoaded()
         }
     }
 
@@ -347,7 +347,7 @@ final class AppController: ObservableObject {
                     self?.recorder.currentSamples() ?? []
                 })
             }
-            if settings.sttEngine == .gigaAM {
+            if settings.sttEngine.isGigaAM {
                 GigaAMTranscriber.shared.startPreview(samples: { [weak self] in
                     self?.recorder.currentSamples() ?? []
                 })
@@ -515,7 +515,7 @@ final class AppController: ObservableObject {
         DebugLog.log("App: свободная запись — старт (двойное нажатие)")
         // Готовые куски распознаются точным режимом прямо во время записи — после
         // остановки остаётся только хвост.
-        if settings.sttEngine == .gigaAM { GigaAMTranscriber.shared.setPreciseCommits(true) }
+        if settings.sttEngine.isGigaAM { GigaAMTranscriber.shared.setPreciseCommits(true) }
         let limit = DispatchWorkItem { [weak self] in
             guard let self, self.tapPhase == .handsFree else { return }
             DebugLog.log("App: свободная запись — лимит \(Int(Self.handsFreeLimit / 60)) мин, стоп, текст в буфер")
@@ -568,7 +568,7 @@ final class AppController: ObservableObject {
             switch self.settings.sttEngine {
             case .parakeet:
                 rawText = await ParakeetTranscriber.shared.transcribe(audio: samples)
-            case .gigaAM:
+            case .gigaAM, .gigaAMv4:
                 rawText = await GigaAMTranscriber.shared.transcribe(audio: samples)
             }
             // Сырой выход движка запоминаем до всей пост-обработки: по нему потом
@@ -723,7 +723,7 @@ final class AppController: ObservableObject {
         let raw: String
         switch settings.sttEngine {
         case .parakeet: raw = await ParakeetTranscriber.shared.transcribe(audio: samples)
-        case .gigaAM: raw = await GigaAMTranscriber.shared.transcribe(audio: samples)
+        case .gigaAM, .gigaAMv4: raw = await GigaAMTranscriber.shared.transcribe(audio: samples)
         }
         return applyTextPipeline(raw)
     }
