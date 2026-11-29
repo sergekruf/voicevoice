@@ -602,6 +602,7 @@ final class AppController: ObservableObject {
         // Не зависят от движка: рубленые фразы перед
         // «а / но / хотя / потому что…» склеиваются запятой, потерянный «?» ставится
         // там, где вопрос однозначен по грамматике.
+        appliedText = SpokenAddress.assemble(appliedText)   // «ozon точка ру» → «ozon.ru»
         appliedText = PunctuationFixer.joinYandexServices(appliedText)
         let merged = PunctuationFixer.mergeContinuationClauses(appliedText)
         if merged != appliedText { DebugLog.log("App: склейка союзов — «\(appliedText.suffix(60))» → «\(merged.suffix(60))»") }
@@ -735,7 +736,7 @@ final class AppController: ObservableObject {
         let dictText = applier.apply(to: rawText).text
         let t = settings.normalizeNumbers ? NumberNormalizer.normalize(dictText) : dictText
         return PunctuationFixer.restoreQuestionMarks(
-            PunctuationFixer.mergeContinuationClauses(PunctuationFixer.joinYandexServices(t)))
+            PunctuationFixer.mergeContinuationClauses(PunctuationFixer.joinYandexServices(SpokenAddress.assemble(t))))
     }
 
     // MARK: - Edit & Learn

@@ -22,6 +22,7 @@ enum NumberNormalizer {
         var s = text
         s = convertNumbers(s)
         s = convertHalves(s)
+        s = joinRequisites(s)
         s = collapseThousandsSpaces(s)
         s = stripTrailingPeriodAfterDigits(s)
         return s
@@ -283,6 +284,47 @@ enum NumberNormalizer {
             rendered += "-" + suffix
         }
         return (rendered, lastConsumedIdx + 1)
+    }
+
+    // MARK: - Реквизиты: номер после «ИНН / ОГРН / БИК / р/с…» — одним числом
+    // Движок дробит длинный номер на группы по паузам: «ИНН 77070838 93». Склейка
+    // разрядов ниже такой хвост не берёт (в нём не три цифры), а реквизит с пробелом
+    // не вставить в банк или 1С. Склеиваем группы цифр сразу после названия реквизита.
+    private static let requisitePattern = try? NSRegularExpression(
+        pattern: #"(?<![\p{L}])(ИНН|ОГРНИП|ОГРН|КПП|БИК|ОКПО|СНИЛС|р/с|к/с|расч[её]тн(?:ый|ого|ому)\s+сч[её]т[ау]?|корр?(?:\.|еспондентск(?:ий|ого|ому))\s*сч[её]т[ау]?|лицев(?:ой|ого|ому)\s+сч[её]т[ау]?)(\s*[:№]?\s*)(\d+(?:[ \t\u00a0\-]+\d+)+)(?!\d)"#,
+        options: [.caseInsensitive])
+
+    /// Длина номера: склеиваем, только если получился настоящий реквизит, а не
+    /// «ИНН 7707083893 2 раза».
+    private static func requisiteLengths(_ name: String) -> Set<Int> {
+        switch name.uppercased() {
+        case "ИНН": return [10, 12]
+        case "ОГРН": return [13]
+        case "ОГРНИП": return [15]
+        case "КПП", "БИК": return [9]
+        case "ОКПО": return [8, 10]
+        case "СНИЛС": return [11]
+        default: return [20]   // расчётный, корреспондентский, лицевой счёт
+        }
+    }
+
+    private static func joinRequisites(_ s: String) -> String {
+        guard let re = requisitePattern else { return s }
+        let ns = s as NSString
+        var out = ""
+        var last = 0
+        for m in re.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
+            out += ns.substring(with: NSRange(location: last, length: m.range.location - last))
+            let digits = ns.substring(with: m.range(at: 3)).filter(\.isNumber)
+            let name = ns.substring(with: m.range(at: 1))
+            if requisiteLengths(name).contains(digits.count) {
+                out += name + ns.substring(with: m.range(at: 2)) + digits
+            } else {
+                out += ns.substring(with: m.range)
+            }
+            last = m.range.location + m.range.length
+        }
+        return out + ns.substring(from: last)
     }
 
     // MARK: - Thousand-separator space collapse

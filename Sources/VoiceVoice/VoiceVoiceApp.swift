@@ -433,6 +433,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 ("итого 1 425 689 и ещё 3 500", "итого 1425689 и ещё 3500"),
                 ("в 2024 году", "в 2024 году"),
                 ("артикул 8 906 и 7 200 штук", "артикул 8906 и 7200 штук"),
+                ("ООО «Ромашка», ИНН 77070838 93, оплатить", "ООО «Ромашка», ИНН 7707083893, оплатить"),
+                ("ИНН: 6619 0232 4225", "ИНН: 661902324225"),
+                ("БИК 044 525 974, к/с 30101 81014 52500 00974", "БИК 044525974, к/с 30101810145250000974"),
+                ("р/с 4080 2810 9000 0340 0881", "р/с 40802810900003400881"),
+                ("ОГРНИП 322665800 115274", "ОГРНИП 322665800115274"),
+                ("ИНН 7707083893 2 раза", "ИНН 7707083893 2 раза"),
+                ("инн 12 34 и ещё", "инн 12 34 и ещё"),
             ]
             var ok = 0
             for (input, expected) in cases {
@@ -440,7 +447,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if got == expected { ok += 1 }
                 print("\(got == expected ? "PASS" : "FAIL")  \(got)\(got == expected ? "" : "\n      ожидалось: \(expected)")")
             }
-            print("\nверно: \(ok)/\(cases.count)")
+            let addresses: [(String, String)] = [
+                ("Зайди на сайт Ozon точка ру слэш селлер, потом в раздел", "Зайди на сайт ozon.ru/seller, потом в раздел"),
+                ("Пиши на инфо собака токаревлаб точка ру.", "Пиши на info@tokarevlab.ru."),
+                ("почта ivan точка petrov собака gmail точка com", "почта ivan.petrov@gmail.com"),
+                ("адрес токарев дефис лаб точка ру", "адрес tokarev-lab.ru"),
+                ("лендинг на voicevoice точка vectrolab точка ру", "лендинг на voicevoice.vectrolab.ru"),
+                ("сайт президент точка рф", "сайт президент.рф"),
+                ("Это ключевая точка роста.", "Это ключевая точка роста."),
+                ("Поставь точку. Точка, нет, запятая", "Поставь точку. Точка, нет, запятая"),
+                ("уже готовый ozon.ru/seller", "уже готовый ozon.ru/seller"),
+            ]
+            for (input, expected) in addresses {
+                let got = SpokenAddress.assemble(input)
+                if got == expected { ok += 1 }
+                print("\(got == expected ? "PASS" : "FAIL")  \(got)\(got == expected ? "" : "\n      ожидалось: \(expected)")")
+            }
+            print("\nверно: \(ok)/\(cases.count + addresses.count)")
             exit(0)
         }
 
