@@ -44,7 +44,7 @@ enum SpokenAddress {
     private static let w = #"[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*"#
     private static let localSep = #"\s+(?:точка|дефис|тире|нижнее\s+подчёркивание|нижнее\s+подчеркивание|подчёркивание|подчеркивание)\s+"#
     private static let domainSep = #"\s+(?:точка|дефис|тире)\s+"#
-    private static let pathSep = #"\s+(?:слэш|слеш)\s+"#
+    private static let pathSep = #"\s+(?:слэш|слеш|slash)\s+"#
 
     /// [локальная часть + «собака»]? (метка разделитель)+ зона (слэш сегмент)*.
     /// Первая метка может быть из нескольких латинских слов — движок дробит имя:
@@ -108,7 +108,7 @@ enum SpokenAddress {
             switch word {
             case "точка": return "."
             case "дефис", "тире": return "-"
-            case "слэш", "слеш": return "/"
+            case "слэш", "слеш", "slash": return "/"
             default: return String(word)
             }
         }
