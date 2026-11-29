@@ -71,7 +71,7 @@ final class CorrectionApplier {
             // First pass: exact phrase match.
             for prep in prepared {
                 if let endIdx = matchExact(prep.wrongWords, startingAt: i, in: tokens) {
-                    appendSub(prep: prep, fuzzy: false, into: &outTokens, subs: &subs)
+                    appendSub(prep: prep, fuzzy: false, original: tok.text, into: &outTokens, subs: &subs)
                     i = endIdx
                     continue outer
                 }
@@ -84,7 +84,7 @@ final class CorrectionApplier {
                 for prep in prepared where prep.wrongWords.count == 1 {
                     if let word = Self.inflected(tok.text, wrong: prep.wrongWords[0], right: prep.entry.right,
                                                  threshold: fuzzyOn ? fuzzyThreshold : 0) {
-                        appendSub(prep: prep, output: word, fuzzy: true, into: &outTokens, subs: &subs)
+                        appendSub(prep: prep, output: word, fuzzy: true, original: tok.text, into: &outTokens, subs: &subs)
                         i += 1
                         continue outer
                     }
@@ -102,7 +102,7 @@ final class CorrectionApplier {
                             i += 1
                             continue outer
                         }
-                        appendSub(prep: prep, fuzzy: true, into: &outTokens, subs: &subs)
+                        appendSub(prep: prep, fuzzy: true, original: tok.text, into: &outTokens, subs: &subs)
                         i = endIdx
                         continue outer
                     }
@@ -116,9 +116,16 @@ final class CorrectionApplier {
         return ApplyResult(text: Tokenizer.join(outTokens), substitutions: subs)
     }
 
-    private func appendSub(prep: PreparedEntry, output: String? = nil, fuzzy: Bool,
+    private func appendSub(prep: PreparedEntry, output: String? = nil, fuzzy: Bool, original: String,
                            into outTokens: inout [Token], subs: inout [AppliedSubstitution]) {
-        let text = output ?? prep.entry.right
+        var text = output ?? prep.entry.right
+        // Начало предложения: исправление строчными («лендинг») получает заглавную, как
+        // сказанное слово («Лэннинг»). Написания со своими заглавными (iPhone, macOS) не трогаем.
+        if let first = original.first, first.isUppercase,
+           text.first?.isLowercase == true, !text.contains(where: \.isUppercase),
+           Self.atSentenceStart(outTokens) {
+            text = text.prefix(1).uppercased() + text.dropFirst()
+        }
         outTokens.append(Token(kind: .word, text: text))
         subs.append(AppliedSubstitution(
             wrong: prep.entry.wrong.lowercased(),
@@ -128,6 +135,19 @@ final class CorrectionApplier {
             positionInOutput: outTokens.count - 1,
             fuzzy: fuzzy
         ))
+    }
+
+    /// Перед вставкой ничего нет или последний непробельный кусок кончается на . ! ? …
+    static func atSentenceStart(_ tokens: [Token]) -> Bool {
+        for t in tokens.reversed() {
+            let trimmed = t.text.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { continue }
+            if t.isWord { return false }
+            if trimmed.contains("\n") { return true }
+            guard let last = trimmed.last(where: { !"\"«»“”'()".contains($0) }) else { continue }
+            return ".!?…".contains(last)
+        }
+        return true
     }
 
     // MARK: - Match strategies

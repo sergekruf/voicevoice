@@ -28,7 +28,7 @@ enum SpokenAddress {
         "гитхаб": "github", "гугл": "google", "ютуб": "youtube", "телеграм": "telegram",
         "вконтакте": "vk", "вк": "vk", "битрикс": "bitrix", "авито": "avito",
         "селлер": "seller", "инфо": "info", "админ": "admin", "суппорт": "support",
-        "вектролаб": "vectrolab", "векторлаб": "vectrolab", "векторалаб": "vectrolab",
+        "вектролаб": "vectrolab", "векторлаб": "vectrolab", "векторалаб": "vectrolab", "вектор-лаб": "vectrolab",
         "токаревлаб": "tokarevlab",
     ]
 
@@ -40,7 +40,8 @@ enum SpokenAddress {
         "я": "ya",
     ]
 
-    private static let w = #"[\p{L}\p{N}]+"#
+    /// Слово адреса; дефис внутри допустим — движок пишет «вектор-лаб» одним словом.
+    private static let w = #"[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*"#
     private static let localSep = #"\s+(?:точка|дефис|тире|нижнее\s+подчёркивание|нижнее\s+подчеркивание|подчёркивание|подчеркивание)\s+"#
     private static let domainSep = #"\s+(?:точка|дефис|тире)\s+"#
     private static let pathSep = #"\s+(?:слэш|слеш)\s+"#
