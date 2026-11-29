@@ -440,6 +440,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 ("ОГРНИП 322665800 115274", "ОГРНИП 322665800115274"),
                 ("ИНН 7707083893 2 раза", "ИНН 7707083893 2 раза"),
                 ("инн 12 34 и ещё", "инн 12 34 и ещё"),
+                ("а расчётный счёт: 40 80 28 10. 9000 03 40 08 81.", "а расчётный счёт: 40802810900003400881"),
+                ("ИНН 7707083893. 2 раза", "ИНН 7707083893. 2 раза"),
             ]
             var ok = 0
             for (input, expected) in cases {
@@ -457,6 +459,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 ("Это ключевая точка роста.", "Это ключевая точка роста."),
                 ("Поставь точку. Точка, нет, запятая", "Поставь точку. Точка, нет, запятая"),
                 ("уже готовый ozon.ru/seller", "уже готовый ozon.ru/seller"),
+                ("Лэндинг лежит на voice voice точка векторлаб точка ру, а админка на admin точка векторалаб точка ру слэш логин.",
+                 "Лэндинг лежит на voicevoice.vectrolab.ru, а админка на admin.vectrolab.ru/login."),
+                ("Зайди на Open AI точка ком", "Зайди на openai.com"),
+                ("напиши на почту сергей точка токарев собака gmail точка com", "напиши на почту sergey.tokarev@gmail.com"),
             ]
             for (input, expected) in addresses {
                 let got = SpokenAddress.assemble(input)

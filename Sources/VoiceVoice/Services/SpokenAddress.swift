@@ -28,7 +28,8 @@ enum SpokenAddress {
         "гитхаб": "github", "гугл": "google", "ютуб": "youtube", "телеграм": "telegram",
         "вконтакте": "vk", "вк": "vk", "битрикс": "bitrix", "авито": "avito",
         "селлер": "seller", "инфо": "info", "админ": "admin", "суппорт": "support",
-        "вектролаб": "vectrolab", "токаревлаб": "tokarevlab",
+        "вектролаб": "vectrolab", "векторлаб": "vectrolab", "векторалаб": "vectrolab",
+        "токаревлаб": "tokarevlab",
     ]
 
     private static let translit: [Character: String] = [
@@ -44,12 +45,14 @@ enum SpokenAddress {
     private static let domainSep = #"\s+(?:точка|дефис|тире)\s+"#
     private static let pathSep = #"\s+(?:слэш|слеш)\s+"#
 
-    /// [локальная часть + «собака»]? (метка разделитель)+ зона (слэш сегмент)*
+    /// [локальная часть + «собака»]? (метка разделитель)+ зона (слэш сегмент)*.
+    /// Первая метка может быть из нескольких латинских слов — движок дробит имя:
+    /// «voice voice точка ру» → voicevoice.ru. Кириллические слова перед адресом не берутся.
     private static let regex: NSRegularExpression? = {
         let zoneAlt = zones.keys.sorted { $0.count > $1.count }.joined(separator: "|")
         let pattern = "(?<![\\p{L}\\p{N}@./-])"
             + "(?:(\(w)(?:\(localSep)\(w))*)\\s+собака\\s+)?"
-            + "((?:\(w)\(domainSep))+(?:\(zoneAlt)))(?![\\p{L}\\p{N}])"
+            + "((?:(?:[a-z]+\\s+)+[a-z0-9]+|\(w))\(domainSep)(?:\(w)\(domainSep))*(?:\(zoneAlt)))(?![\\p{L}\\p{N}])"
             + "((?:\(pathSep)\(w))*)"
         return try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
     }()
