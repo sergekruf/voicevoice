@@ -465,6 +465,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 ("админка на admin точка вектор-лаб точка ру", "админка на admin.vectrolab.ru"),
                 ("сайт токарев-лаб точка ру", "сайт tokarev-lab.ru"),
                 ("Ссылка на документацию: docs точка vectrolab точка ru slash api.", "Ссылка на документацию: docs.vectrolab.ru/api."),
+                ("Мой рабочий адрес: Сергей, 20 26, собака Яндекс точка ру.", "Мой рабочий адрес: sergey2026@yandex.ru."),
+                ("у меня 2 собаки и сайт ozon точка ру", "у меня 2 собаки и сайт ozon.ru"),
                 ("напиши на почту сергей точка токарев собака gmail точка com", "напиши на почту sergey.tokarev@gmail.com"),
             ]
             for (input, expected) in addresses {

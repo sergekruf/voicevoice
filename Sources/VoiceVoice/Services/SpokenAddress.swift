@@ -46,13 +46,13 @@ enum SpokenAddress {
     private static let domainSep = #"\s+(?:точка|дефис|тире)\s+"#
     private static let pathSep = #"\s+(?:слэш|слеш|slash)\s+"#
 
-    /// [локальная часть + «собака»]? (метка разделитель)+ зона (слэш сегмент)*.
+    /// [локальная часть (+ группы цифр) + «собака»]? (метка разделитель)+ зона (слэш сегмент)*.
     /// Первая метка может быть из нескольких латинских слов — движок дробит имя:
     /// «voice voice точка ру» → voicevoice.ru. Кириллические слова перед адресом не берутся.
     private static let regex: NSRegularExpression? = {
         let zoneAlt = zones.keys.sorted { $0.count > $1.count }.joined(separator: "|")
         let pattern = "(?<![\\p{L}\\p{N}@./-])"
-            + "(?:(\(w)(?:\(localSep)\(w))*)\\s+собака\\s+)?"
+            + "(?:(\(w)(?:\(localSep)\(w))*(?:[\\s,]+\\d+)*),?\\s+собака\\s+)?"
             + "((?:(?:[a-z]+\\s+)+[a-z0-9]+|\(w))\(domainSep)(?:\(w)\(domainSep))*(?:\(zoneAlt)))(?![\\p{L}\\p{N}])"
             + "((?:\(pathSep)\(w))*)"
         return try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
@@ -88,7 +88,9 @@ enum SpokenAddress {
 
         var result = ""
         if let local = part(1) {
-            result = split(local).map { convert($0, keepCyrillic: false) }.joined() + "@"
+            // «Сергей, 20 26, собака…» — движок ставит запятые по паузам; цифры — часть имени.
+            result = split(local.replacingOccurrences(of: ",", with: " "))
+                .map { convert($0, keepCyrillic: false) }.joined() + "@"
         }
         result += domain
         if let path = part(3), !path.isEmpty {
