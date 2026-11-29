@@ -3,6 +3,7 @@ import Foundation
 struct AppliedSubstitution: Hashable {
     let wrong: String         // lowercased original phrase
     let right: String         // dictionary's stored "right" string
+    let output: String        // что вставлено: `right`, при смене падежа — с окончанием сказанного
     let context: String?
     let positionInOutput: Int
     let fuzzy: Bool           // true if this match wasn't exact, only fuzzy
@@ -27,7 +28,7 @@ final class CorrectionApplier {
     /// Apply learned corrections. For each input position we try the longest matching dictionary
     /// entry first; if no entry matches exactly AND fuzzy matching is on, we also try fuzzy
     /// matches (Levenshtein on normalized form, within threshold).
-    func apply(to raw: String, fuzzy fuzzyOverride: Bool? = nil) -> ApplyResult {
+    func apply(to raw: String, fuzzy fuzzyOverride: Bool? = nil, inflect: Bool = true) -> ApplyResult {
         let tokens = Tokenizer.tokenize(raw)
         let entries = store.allOrdered()
         guard !entries.isEmpty else {
@@ -76,10 +77,31 @@ final class CorrectionApplier {
                 }
             }
 
-            // Second pass: fuzzy phrase match (Levenshtein on normalized input vs entry).
+            // Второй проход: то же слово в другом падеже — правило «серимханов →
+            // Селимханов» на «Серимханова» даёт «Селимханова», а не «Селимханов».
+            // До нечёткого: оно поймало бы такое слово целиком и съело окончание.
+            if inflect {
+                for prep in prepared where prep.wrongWords.count == 1 {
+                    if let word = Self.inflected(tok.text, wrong: prep.wrongWords[0], right: prep.entry.right,
+                                                 threshold: fuzzyOn ? fuzzyThreshold : 0) {
+                        appendSub(prep: prep, output: word, fuzzy: true, into: &outTokens, subs: &subs)
+                        i += 1
+                        continue outer
+                    }
+                }
+            }
+
+            // Third pass: fuzzy phrase match (Levenshtein on normalized input vs entry).
             if fuzzyOn {
                 for prep in prepared {
                     if let endIdx = matchFuzzy(prep, startingAt: i, in: tokens, threshold: fuzzyThreshold) {
+                        // Движок уже написал исправление в другом падеже («Селимханову»):
+                        // нечёткое совпадение с ослышкой не повод срезать окончание.
+                        if inflect, prep.wrongWords.count == 1, Self.isForm(tok.text, of: prep.entry.right) {
+                            outTokens.append(tok)
+                            i += 1
+                            continue outer
+                        }
                         appendSub(prep: prep, fuzzy: true, into: &outTokens, subs: &subs)
                         i = endIdx
                         continue outer
@@ -94,11 +116,14 @@ final class CorrectionApplier {
         return ApplyResult(text: Tokenizer.join(outTokens), substitutions: subs)
     }
 
-    private func appendSub(prep: PreparedEntry, fuzzy: Bool, into outTokens: inout [Token], subs: inout [AppliedSubstitution]) {
-        outTokens.append(Token(kind: .word, text: prep.entry.right))
+    private func appendSub(prep: PreparedEntry, output: String? = nil, fuzzy: Bool,
+                           into outTokens: inout [Token], subs: inout [AppliedSubstitution]) {
+        let text = output ?? prep.entry.right
+        outTokens.append(Token(kind: .word, text: text))
         subs.append(AppliedSubstitution(
             wrong: prep.entry.wrong.lowercased(),
             right: prep.entry.right,
+            output: text,
             context: prep.entry.contextBefore,
             positionInOutput: outTokens.count - 1,
             fuzzy: fuzzy
@@ -163,7 +188,83 @@ final class CorrectionApplier {
         return ti
     }
 
+    // MARK: - Падежи
+
+    /// Окончания существительных, прилагательных и фамилий. Лишние безвредны: подходит
+    /// только разбиение, при котором основа сказанного слова совпала с основой правила.
+    private static let endings = [
+        "а", "я", "у", "ю", "е", "и", "ы", "о", "ь", "й",
+        "ой", "ей", "ою", "ею", "ом", "ем", "ём", "ам", "ям", "ах", "ях", "ов", "ев",
+        "ами", "ями", "ый", "ий", "ая", "яя", "ое", "ее", "ые", "ие", "ую", "юю",
+        "ого", "его", "ому", "ему", "ым", "им", "ых", "их", "ыми", "ими",
+    ]
+
+    /// Слово `token` — форма слова правила `wrong → right` с другим окончанием: вернуть
+    /// `right` с окончанием `token`. Основы (слово без окончания) сравниваются точно
+    /// или в пределах `threshold` (доля длины основы, 0 — только точно). Нет — nil.
+    ///
+    /// Только кириллица в `right` (латиница и аббревиатуры не склоняются по-русски) и
+    /// только не-слова в `token`: «Антона» — настоящее слово, и никакое правило его
+    /// не переделывает, даже похожее.
+    static func inflected(_ token: String, wrong: String, right: String, threshold: Double) -> String? {
+        let input = token.lowercased()
+        let rightLower = right.lowercased()
+        guard input != wrong, input.count >= 4,
+              input.allSatisfy({ $0.isCyrillicLetter || $0 == "-" }),
+              rightLower.allSatisfy({ $0.isCyrillicLetter || $0 == "-" }),
+              right.contains(where: \.isLowercase) else { return nil }
+        // Окончание, общее у ослышки и исправления («дефизоров → диффузоров»: «ов»).
+        // Без общего окончания исправление годится как основа, только если кончается
+        // на согласную: к «аквадело», «вентсистемы» окончание не приставить
+        // («акваделоа»). На «о»/«е» — несклоняемое (Аквадело) или средний род, где
+        // ослышка падежа почти не встречается: не трогаем.
+        let consonantEnd = rightLower.last.map { !"аеёиоуыэюяйь".contains($0) } ?? false
+        let shared = (consonantEnd ? [""] : [])
+            + endings.filter { wrong.hasSuffix($0) && rightLower.hasSuffix($0) && $0 != "о" && $0 != "е" }
+        let spoken = [""] + endings.filter { input.hasSuffix($0) }
+        var best: (distance: Int, shared: String, spoken: String)?
+        for e in shared {
+            let wrongStem = String(wrong.dropLast(e.count))
+            guard wrongStem.count >= 4 else { continue }
+            // Без окончания бывает только форма слова на гласную («лямод» от «лямода»);
+            // «Селимхан» от «Селимханов» — уже не форма, а обрубок.
+            for e2 in spoken where e2 != e && (!e2.isEmpty || ["а", "я"].contains(e)) {
+                let stem = String(input.dropLast(e2.count))
+                let allowed = Int((Double(wrongStem.count) * threshold).rounded())
+                guard abs(stem.count - wrongStem.count) <= allowed else { continue }
+                let d = stem.normalizedForFuzzy().levenshteinDistance(to: wrongStem.normalizedForFuzzy())
+                guard d <= allowed else { continue }
+                if best == nil || d < best!.distance { best = (d, e, e2) }
+            }
+        }
+        guard let best, !DictionaryAudit.isRealRussian(token) else { return nil }
+        let result = String(right.dropLast(best.shared.count)) + best.spoken
+        // Сказанное уже совпало с исправлением («аквадела» по правилу «аквадилу →
+        // акваделу») — это не правка: слово идёт дальше, к нечёткому сравнению.
+        return result.lowercased().normalizedForFuzzy() == input.normalizedForFuzzy() ? nil : result
+    }
+
+    /// `token` — то же слово, что `right`, в другом падеже: «Селимханову» от
+    /// «Селимханов», «картриджам» от «картриджей».
+    static func isForm(_ token: String, of right: String) -> Bool {
+        let input = token.lowercased().normalizedForFuzzy()
+        let r = right.lowercased().normalizedForFuzzy()
+        guard input != r, r.allSatisfy({ $0.isCyrillicLetter || $0 == "-" }) else { return false }
+        let consonantEnd = r.last.map { !"аеёиоуыэюяйь".contains($0) } ?? false
+        let stems = (consonantEnd ? [r] : [])
+            + endings.filter { r.hasSuffix($0) && $0 != "о" && $0 != "е" }.map { String(r.dropLast($0.count)) }
+        return stems.contains { stem in
+            stem.count >= 4 && input.hasPrefix(stem) && endings.contains(String(input.dropFirst(stem.count)))
+        }
+    }
+
     private func shouldApply(_ entry: CorrectionEntry, minConfirmed: Int) -> Bool {
         entry.isActive(minConfirmed: minConfirmed)
+    }
+}
+
+private extension Character {
+    var isCyrillicLetter: Bool {
+        isLetter && unicodeScalars.allSatisfy { (0x0400...0x04FF).contains($0.value) }
     }
 }

@@ -355,7 +355,7 @@ final class TextChangeWatcher {
         // применённых замен) → это откат автозамены. Штрафуем исходную запись; обратную
         // пару («code → код») НЕ учим — иначе в словаре заводятся противоборствующие
         // записи, а плохая исходная продолжает жить.
-        if let sub = appliedSubs.first(where: { $0.right.lowercased() == wrong.lowercased() }) {
+        if let sub = appliedSubs.first(where: { $0.output.lowercased() == wrong.lowercased() }) {
             let rejKey = sub.wrong.lowercased() + "→" + sub.right.lowercased()
             if !rejectedKeys.contains(rejKey) {
                 CorrectionStore.shared.recordRejection(wrong: sub.wrong, right: sub.right, contextBefore: sub.context)

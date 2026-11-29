@@ -749,8 +749,8 @@ final class AppController: ObservableObject {
         // выглядело так, будто «Сохранить и обучить» ничего не сделала.
         defer { NotificationCenter.default.post(name: .voiceVoiceDataDidChange, object: nil) }
 
-        let appliedRollup: [(wrong: String, right: String, context: String?)] =
-            autoApplied.map { ($0.wrong, $0.right, $0.context) }
+        let appliedRollup: [(wrong: String, right: String, output: String, context: String?)] =
+            autoApplied.map { ($0.wrong, $0.right, $0.output, $0.context) }
 
         let signals = CorrectionLearner.extract(
             raw: raw,
@@ -763,7 +763,7 @@ final class AppController: ObservableObject {
         let appliedRights = Set(autoApplied.map { $0.right.lowercased() })
         let finalLowered = final.lowercased()
         for sub in autoApplied where appliedRights.contains(sub.right.lowercased())
-                                && finalLowered.contains(sub.right.lowercased()) {
+                                && finalLowered.contains(sub.output.lowercased()) {
             corrections.recordConfirmation(wrong: sub.wrong, right: sub.right, contextBefore: sub.context)
         }
 

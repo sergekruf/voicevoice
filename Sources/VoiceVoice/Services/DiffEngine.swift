@@ -150,12 +150,13 @@ enum CorrectionLearner {
     ///   - applied: text as displayed/pasted (dictionary was applied to `raw`).
     ///   - final: text after user edits.
     ///   - autoApplied: the set of (wrongLowered → right) actually applied this round,
-    ///     so we can detect which were reverted.
+    ///     so we can detect which were reverted. `output` — what was inserted (right,
+    ///     possibly with the spoken word's case ending).
     static func extract(
         raw: String,
         applied: String,
         final: String,
-        autoApplied: [(wrong: String, right: String, context: String?)]
+        autoApplied: [(wrong: String, right: String, output: String, context: String?)]
     ) -> LearningSignals {
         let rawTokens = Tokenizer.tokenize(raw)
         let finalTokens = Tokenizer.tokenize(final)
@@ -201,8 +202,8 @@ enum CorrectionLearner {
             case .insert: break
             case .replace(let oldT, _):
                 let oldLower = oldT.text.lowercased()
-                if let match = autoApplied.first(where: { $0.right.lowercased() == oldLower }) {
-                    rejections.append(match)
+                if let match = autoApplied.first(where: { $0.output.lowercased() == oldLower }) {
+                    rejections.append((match.wrong, match.right, match.context))
                 }
                 idxInApplied += 1
             }

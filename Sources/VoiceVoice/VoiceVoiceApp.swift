@@ -363,6 +363,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Скрытый отладочный режим: `VoiceVoice --dict-sim` — что словарь правок делает
         // с текстами из истории: точные замены и отдельно — добавленные нечётким сравнением.
+        // Скрытый отладочный режим: `VoiceVoice --inflect-test` — примеры переноса
+        // окончаний в правках словаря и разница «с переносом / без» на выходе движка
+        // по архиву recordings/ (ваш словарь и настройки нечёткого сравнения).
+        if CommandLine.arguments.contains("--inflect-test") {
+            let cases: [(String, String, String, String?)] = [
+                ("Серимханова", "серимханов", "Селимханов", "Селимханова"),
+                ("серимханову", "серимханов", "Селимханов", "Селимханову"),
+                ("каттриджам", "каттридж", "картридж", "картриджам"),
+                ("дефизорах", "дефизоров", "диффузоров", "диффузорах"),
+                ("лемоды", "лемода", "лямода", "лямоды"),
+                ("лемод", "лемода", "лямода", "лямод"),
+                ("серимхан", "серимханов", "Селимханов", nil),   // обрубок, не форма
+                ("Антона", "антон", "Азон", nil),                 // настоящее слово
+                ("сдэка", "sdec", "СДЭК", nil),                   // аббревиатура
+                ("клода", "клод", "Claude", nil),                 // латиница не склоняется
+                ("серимханов", "серимханов", "Селимханов", nil),  // та же форма — обычное правило
+                ("аквадела", "акваделы", "аквадело", nil),       // к гласной окончание не приставить
+                ("аквадела", "аqвадело", "Аквадело", nil),       // несклоняемое
+                ("кебабро", "кебабро", "кебабру", nil),
+                ("аквадела", "аквадилу", "акваделу", nil),       // уже совпало — не правка
+                ("микроностями", "микробности", "микронности", "микронностями"),
+            ]
+            var failed = 0
+            let forms: [(String, String, Bool)] = [
+                ("Селимханову", "Селимханов", true), ("картриджам", "картриджей", true),
+                ("аквадела", "аквадело", false), ("Селимхан", "Селимханов", false), ("Claude", "Claude", false),
+            ]
+            for (token, right, expected) in forms where CorrectionApplier.isForm(token, of: right) != expected {
+                failed += 1
+                print("FAIL isForm(\(token), of: \(right)) ≠ \(expected)")
+            }
+            for (token, wrong, right, expected) in cases {
+                let got = CorrectionApplier.inflected(token, wrong: wrong, right: right, threshold: 0.15)
+                let ok = got == expected
+                if !ok { failed += 1 }
+                print("\(ok ? "OK  " : "FAIL") \(token) [\(wrong) → \(right)] → \(got ?? "—") (ждали \(expected ?? "—"))")
+            }
+            let dir = AppPaths.appSupportDir.appendingPathComponent("recordings")
+            let files = ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+                .filter { $0.hasSuffix(".json") }.sorted()
+            var changed = 0
+            for f in files {
+                guard let data = try? Data(contentsOf: dir.appendingPathComponent(f)),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let engine = obj["engineText"] as? String, !engine.isEmpty else { continue }
+                let before = CorrectionApplier.shared.apply(to: engine, inflect: false)
+                let after = CorrectionApplier.shared.apply(to: engine, inflect: true)
+                guard before.text != after.text else { continue }
+                changed += 1
+                let b = Set(before.substitutions.map { "\($0.wrong)→\($0.output)" })
+                let diff = after.substitutions.filter { !b.contains("\($0.wrong)→\($0.output)") }
+                    .map { "«\($0.wrong)» → «\($0.output)» (правило → «\($0.right)»)" }
+                print("DIFF \(f): \(diff.joined(separator: "; "))")
+                print("     без: \(before.text.prefix(150))")
+                print("     с:   \(after.text.prefix(150))")
+            }
+            print("INFLECT-TEST: примеры \(cases.count - failed)/\(cases.count), изменилось \(changed) из \(files.count) записей")
+            exit(failed == 0 ? 0 : 1)
+        }
+
         // Скрытый отладочный режим: `VoiceVoice --number-test` — обработка чисел (NumberNormalizer).
         if CommandLine.arguments.contains("--number-test") {
             let cases: [(String, String)] = [
