@@ -15,8 +15,9 @@
 ## Возможности
 
 - **Hotkey-диктовка** — `Fn` (по умолчанию), правый `⌥ Option` или `Caps Lock`. Зажал → говоришь → отпустил → текст в поле.
-- **Два локальных движка на выбор**:
+- **Локальные движки на выбор**:
   - [**GigaAM-v3**](https://github.com/salute-developers/GigaAM) (Сбер) — лучшее качество на русском: сам ставит знаки препинания и пишет числа цифрами. Декодирование с поиском по нескольким вариантам и подсказкой терминов из вашего словаря (Claude, API, ФБС…). Модель ~400 МБ.
+  - [**GigaAM-v4**](https://github.com/salute-developers/GigaAM) (Сбер, ноябрь 2026) — новая версия: заметно меньше ошибок, особенно в IT-терминах и английских словах. Выбирается в Настройках как третий движок (пока помечен «тест»). Модель ~440 МБ.
   - [**Parakeet TDT v3**](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) через [FluidAudio](https://github.com/FluidInference/FluidAudio) — быстрый, 25 европейских языков. Модель ~600 МБ.
 
   Модель выбранного движка скачивается при первом запуске; инференс на Apple Neural Engine, фраза распознаётся за 0,1–0,5 с. Приложение весит ~14 МБ и занимает ~80 МБ памяти.
@@ -135,7 +136,7 @@ voicevoice/
 ## Стек
 
 - **Swift 6** / **SwiftUI** / **AppKit** (MenuBarExtra, NSPanel, AXUIElement)
-- [**GigaAM-v3**](https://github.com/salute-developers/GigaAM) (сконвертирована в Core ML, энкодер на ANE)
+- [**GigaAM-v3 и v4**](https://github.com/salute-developers/GigaAM) (сконвертированы в Core ML, энкодер на ANE)
 - [**FluidAudio**](https://github.com/FluidInference/FluidAudio) (Parakeet TDT v3)
 - [**GRDB**](https://github.com/groue/GRDB.swift) (SQLite-обёртка)
 
