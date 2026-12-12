@@ -25,6 +25,8 @@ final class ParakeetTranscriber: ObservableObject {
     private var manager: AsrManager?
     private var loadingTask: Task<Void, Never>?
     private let settings = AppSettings.shared
+    private let inferenceGate = AsyncSerialGate()
+    private struct Err: LocalizedError { let m: String; var errorDescription: String? { m } }
 
     // ── Live preview state ───────────────────────────────────────────────────
     private var previewTask: Task<Void, Never>?
@@ -62,6 +64,7 @@ final class ParakeetTranscriber: ObservableObject {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             if Task.isCancelled { break }
             guard case .ready = state, let manager else { continue }
+            if inferenceGate.isLocked { continue }
 
             let snap = samples()
             guard snap.count - previewCommittedOffset >= Int(AudioRecorder.targetSampleRate * 0.6) else { continue }
@@ -87,13 +90,16 @@ final class ParakeetTranscriber: ObservableObject {
 
     private func previewDecode(_ audio: [Float], manager: AsrManager) async -> String {
         guard audio.count >= Int(AudioRecorder.targetSampleRate * 0.5) else { return "" }
-        do {
-            var decoderState = try TdtDecoderState()
-            let result = try await manager.transcribe(audio, decoderState: &decoderState, language: nil)
-            return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        } catch {
-            DebugLog.log("Parakeet: preview decode failed — \(error.localizedDescription)")
-            return ""
+        return await inferenceGate.withLock {
+            if Task.isCancelled { return "" }
+            do {
+                var decoderState = try TdtDecoderState()
+                let result = try await manager.transcribe(audio, decoderState: &decoderState, language: nil)
+                return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            } catch {
+                DebugLog.log("Parakeet: preview decode failed — \(error.localizedDescription)")
+                return ""
+            }
         }
     }
 
@@ -154,12 +160,36 @@ final class ParakeetTranscriber: ObservableObject {
         // The preview loop shares the AsrManager — make sure it's fully stopped
         // before the final decode.
         await stopPreview()
+        return await inferenceGate.withLock {
+            do {
+                let (text, ms) = try await runDecodePipeline(audio: audio)
+                lastProcessingMs = ms
+                return text
+            } catch is CancellationError {
+                return ""
+            } catch {
+                NSLog("VoiceVoice Parakeet error: \(error.localizedDescription)")
+                return ""
+            }
+        }
+    }
+
+    /// Изолированное распознавание (локальный HTTP API, файлы): не останавливает
+    /// живой предпросмотр, но сериализует доступ к AsrManager через `inferenceGate`.
+    func transcribeIsolated(audio: [Float]) async throws -> String {
+        try await inferenceGate.withLock {
+            let (text, _) = try await runDecodePipeline(audio: audio)
+            return text
+        }
+    }
+
+    private func runDecodePipeline(audio: [Float]) async throws -> (text: String, ms: Int) {
         ensureLoaded()
         while true {
-            if Task.isCancelled { return "" }
+            if Task.isCancelled { throw CancellationError() }
             switch state {
             case .ready: break
-            case .error(let m): NSLog("VoiceVoice Parakeet error: \(m)"); return ""
+            case .error(let m): throw Err(m: m)
             default:
                 try? await Task.sleep(nanoseconds: 100_000_000)
                 continue
@@ -168,11 +198,11 @@ final class ParakeetTranscriber: ObservableObject {
         }
         guard let manager else {
             DebugLog.log("Parakeet: manager is nil")
-            return ""
+            throw Err(m: "Модель Parakeet не загружена")
         }
         guard audio.count >= Int(AudioRecorder.targetSampleRate * 0.25) else {
             DebugLog.log("Parakeet: audio too short (\(audio.count) samples)")
-            return ""
+            return ("", 0)
         }
 
         let start = Date()
@@ -199,11 +229,11 @@ final class ParakeetTranscriber: ObservableObject {
                 DebugLog.log("Parakeet: chunk \(i + 1)/\(chunks.count) FAILED — \(error.localizedDescription); keeping the rest")
             }
         }
-        lastProcessingMs = Int(Date().timeIntervalSince(start) * 1000)
+        let ms = Int(Date().timeIntervalSince(start) * 1000)
         let blocklist = Transcriber.defaultBlocklist
         // Умная склейка: на вынужденных резах убираем ложную точку/заглавную.
         let cleaned = Transcriber.cleanup(Transcriber.stripHallucinations(Transcriber.joinChunkTexts(items), sentenceBlocklist: blocklist))
-        DebugLog.log("Parakeet: done in \(lastProcessingMs)ms, chunks=\(chunks.count), failed=\(failedChunks), len=\(cleaned.count), cleaned=\(cleaned.prefix(80))")
-        return cleaned
+        DebugLog.log("Parakeet: done in \(ms)ms, chunks=\(chunks.count), failed=\(failedChunks), len=\(cleaned.count), cleaned=\(cleaned.prefix(80))")
+        return (cleaned, ms)
     }
 }

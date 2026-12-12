@@ -171,6 +171,10 @@ final class AppSettings: ObservableObject {
     /// recording mic, result HUD, learned-correction toast, ready toast, model-loading
     /// indicator. Useful for screencasts, presentations, focused work.
     @AppStorage("quietMode") var quietMode: Bool = false
+    /// Локальный OpenAI-совместимый HTTP API (`POST /v1/audio/transcriptions`, `GET /health`)
+    /// строго на loopback 127.0.0.1 для внешних клиентов (например, Orca).
+    @AppStorage("localAPIEnabled") var localAPIEnabled: Bool = true
+    @AppStorage("localAPIPort") var localAPIPort: Int = 18765
 
     // ── Lifetime stats (incremented on every dictation, never trimmed). ─────────
     // The history table itself is capped at 200 rows, so HistoryStore.stats()

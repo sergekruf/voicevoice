@@ -673,6 +673,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        // Скрытый отладочный режим: `VoiceVoice --api-server` — поднимает только
+        // локальный HTTP API (127.0.0.1:<PORT>) и прогревает активный движок без
+        // хоткеев, микрофона и UI (удобно для сквозной проверки без конфликта с
+        // уже запущенным VoiceVoice.app).
+        if CommandLine.arguments.contains("--api-server") {
+            _ = Database.shared
+            AppController.shared.warmUpIfNeeded()
+            LocalAPIServer.shared.start { result in
+                switch result {
+                case .success(let port):
+                    print("LOCAL-API READY http://127.0.0.1:\(port)/v1/audio/transcriptions")
+                    fflush(stdout)
+                case .failure(let error):
+                    print("LOCAL-API FAILED: \(error.localizedDescription)")
+                    fflush(stdout)
+                    exit(1)
+                }
+            }
+            return
+        }
+
         // Touch the database singleton early so migrations run.
         _ = Database.shared
 
@@ -681,5 +702,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if AppController.shared.onboardingNeeded {
             WindowOpener.openOnboarding()
         }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        LocalAPIServer.shared.stop()
     }
 }

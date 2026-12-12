@@ -135,6 +135,9 @@ final class AppController: ObservableObject {
         startDictionaryCheckWatch()
         QuickFixService.shared.start()
         ScreenLearner.shared.warmUp()
+        if settings.localAPIEnabled || ProcessInfo.processInfo.environment["VOICEVOICE_API_PORT"] != nil {
+            LocalAPIServer.shared.start()
+        }
         Self.trashRemovedFeatureModels()
     }
 
@@ -724,10 +727,73 @@ final class AppController: ObservableObject {
     func transcribeAudioSamples(_ samples: [Float]) async -> String {
         let raw: String
         switch settings.sttEngine {
-        case .parakeet: raw = await ParakeetTranscriber.shared.transcribe(audio: samples)
-        case .gigaAM, .gigaAMv4: raw = await GigaAMTranscriber.shared.transcribe(audio: samples)
+        case .parakeet:
+            raw = (try? await ParakeetTranscriber.shared.transcribeIsolated(audio: samples)) ?? ""
+        case .gigaAM, .gigaAMv4:
+            raw = (try? await GigaAMTranscriber.shared.transcribeIsolated(audio: samples)) ?? ""
         }
         return applyTextPipeline(raw)
+    }
+
+    // MARK: - Local HTTP API (OpenAI-compatible STT)
+
+    struct APITranscriptionResult {
+        let text: String
+        let engine: STTEngine
+        let modelId: String
+        let processingMs: Int
+    }
+
+    /// Распознавание для локального HTTP API (`LocalAPIServer`): использует тот же активный
+    /// движок (GigaAM v3/v4 или Parakeet) и тот же текстовый пайплайн (актуальный словарь
+    /// правок + числа + адреса + термины + пунктуация), но не трогает живую диктовку, HUD,
+    /// буфер обмена и историю.
+    func transcribeForLocalAPI(_ samples: [Float]) async throws -> APITranscriptionResult {
+        let start = Date()
+        let engine = settings.sttEngine
+        let raw: String
+        let modelId: String
+        switch engine {
+        case .parakeet:
+            raw = try await ParakeetTranscriber.shared.transcribeIsolated(audio: samples)
+            modelId = "parakeet-tdt-0.6b-v3"
+        case .gigaAM, .gigaAMv4:
+            raw = try await GigaAMTranscriber.shared.transcribeIsolated(audio: samples)
+            modelId = GigaAMTranscriber.activeVersion.modelId
+        }
+        let text = applyTextPipeline(raw)
+        let ms = Int(Date().timeIntervalSince(start) * 1000)
+        return APITranscriptionResult(text: text, engine: engine, modelId: modelId, processingMs: ms)
+    }
+
+    func localAPIHealthPayload(port: UInt16) -> [String: Any] {
+        let engine = settings.sttEngine
+        let modelId: String
+        let engineState: Transcriber.ModelState
+        switch engine {
+        case .parakeet:
+            modelId = "parakeet-tdt-0.6b-v3"
+            engineState = ParakeetTranscriber.shared.state
+        case .gigaAM, .gigaAMv4:
+            modelId = GigaAMTranscriber.activeVersion.modelId
+            engineState = GigaAMTranscriber.shared.state
+        }
+        let stateName: String
+        switch engineState {
+        case .ready: stateName = "ready"
+        case .loading: stateName = "loading"
+        case .downloading(let p): stateName = "downloading (\(Int(p * 100))%)"
+        case .notLoaded: stateName = "not_loaded"
+        case .error(let m): stateName = "error: \(m)"
+        }
+        return [
+            "ok": true,
+            "service": "VoiceVoice",
+            "engine": engine.rawValue,
+            "model": modelId,
+            "state": stateName,
+            "port": Int(port),
+        ]
     }
 
     /// Post-recognition text pipeline shared with live dictation (dictionary → numbers →
