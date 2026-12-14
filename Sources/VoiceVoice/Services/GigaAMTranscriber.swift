@@ -43,6 +43,7 @@ final class GigaAMTranscriber: ObservableObject {
     private var segmenter: SentencePieceSegmenter?
     private var loadingTask: Task<Void, Never>?
     private var hotwordCache: (revision: UInt64, minConfirmed: Int, bonus: Double, version: Version?, graph: HotwordGraph?)?
+    private let inferenceGate = AsyncSerialGate()
 
     // ── Live preview state (как у Parakeet) ──────────────────────────────────
     private var previewTask: Task<Void, Never>?
@@ -331,27 +332,56 @@ final class GigaAMTranscriber: ObservableObject {
         await stopPreview()
         // Свободная запись: куски, распознанные во время записи, + хвост.
         let reuse = precommitted.isEmpty ? [] : precommitted
-        let reusedSamples = reuse.reduce(0) { $0 + $1.chunk.samples.count }
         let seamCache = precheckedSeams
         precommitted = []
         precheckedSeams = [:]
         preciseCommits = false
+        return await inferenceGate.withLock {
+            do {
+                let (text, ms) = try await runDecodePipeline(audio: audio, reuse: reuse, seamCache: seamCache)
+                lastProcessingMs = ms
+                return text
+            } catch is CancellationError {
+                return ""
+            } catch {
+                NSLog("VoiceVoice GigaAM error: \(error.localizedDescription)")
+                return ""
+            }
+        }
+    }
+
+    /// Изолированное распознавание (локальный HTTP API, файлы): не останавливает
+    /// живой предпросмотр, не трогает `precommitted`/`lastProcessingMs`, но сериализует
+    /// доступ к Core ML через общую очередь `inferenceGate`.
+    func transcribeIsolated(audio: [Float]) async throws -> String {
+        try await inferenceGate.withLock {
+            let (text, _) = try await runDecodePipeline(audio: audio, reuse: [], seamCache: [:])
+            return text
+        }
+    }
+
+    private func runDecodePipeline(
+        audio: [Float],
+        reuse: [(chunk: Transcriber.AudioChunk, decoded: (text: String, sentenceEnds: [Int])?)],
+        seamCache: [Int: (window: Range<Int>, text: String)]
+    ) async throws -> (text: String, ms: Int) {
+        let reusedSamples = reuse.reduce(0) { $0 + $1.chunk.samples.count }
         ensureLoaded()
         while true {
-            if Task.isCancelled { return "" }
+            if Task.isCancelled { throw CancellationError() }
             switch state {
             case .ready: break
-            case .error(let m): NSLog("VoiceVoice GigaAM error: \(m)"); return ""
+            case .error(let m): throw Err(m: m)
             default:
                 try? await Task.sleep(nanoseconds: 100_000_000)
                 continue
             }
             break
         }
-        guard let models else { return "" }
+        guard let models else { throw Err(m: "Модель GigaAM не загружена") }
         guard audio.count >= Int(AudioRecorder.targetSampleRate * 0.25) else {
             DebugLog.log("GigaAM: audio too short (\(audio.count) samples)")
-            return ""
+            return ("", 0)
         }
 
         let start = Date()
@@ -388,10 +418,10 @@ final class GigaAMTranscriber: ObservableObject {
         }
         let items = await reconcileSeams(audio: audio, chunks: chunks, decoded: decoded, models: models,
                                          cachedContexts: canReuse ? seamCache : [:])
-        lastProcessingMs = Int(Date().timeIntervalSince(start) * 1000)
+        let ms = Int(Date().timeIntervalSince(start) * 1000)
         let cleaned = Transcriber.cleanup(Transcriber.joinChunkTexts(items))
-        DebugLog.log("GigaAM: done in \(lastProcessingMs)ms, chunks=\(chunks.count), failed=\(failedChunks), len=\(cleaned.count), cleaned=\(cleaned.prefix(80))")
-        return cleaned
+        DebugLog.log("GigaAM: done in \(ms)ms, chunks=\(chunks.count), failed=\(failedChunks), len=\(cleaned.count), cleaned=\(cleaned.prefix(80))")
+        return (cleaned, ms)
     }
 
     /// Стыки кусков. Движок расставляет знаки в каждом куске по отдельности и конец
@@ -888,6 +918,7 @@ final class GigaAMTranscriber: ObservableObject {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             if Task.isCancelled { break }
             guard case .ready = state, let models else { continue }
+            if inferenceGate.isLocked { continue }
 
             let snap = samples()
             guard snap.count - previewCommittedOffset >= Int(AudioRecorder.targetSampleRate * 0.6) else { continue }
@@ -896,20 +927,25 @@ final class GigaAMTranscriber: ObservableObject {
             guard !chunks.isEmpty else { continue }
             for ch in chunks.dropLast() {
                 if Task.isCancelled { return }
-                let t: String
-                if preciseCommits && precommittedCoversPrefix {
-                    let d = try? await decodeDetailed(ch.samples, models: models, precise: true)
-                    t = d?.text ?? ""
-                    precommitted.append((ch, (d?.text.isEmpty ?? true) ? nil : d))
-                    await precheckLastSeam(snapshot: snap, models: models)
-                } else {
-                    t = (try? await decode(ch.samples, models: models)) ?? ""
+                let t: String = await inferenceGate.withLock {
+                    if Task.isCancelled { return "" }
+                    if preciseCommits && precommittedCoversPrefix {
+                        let d = try? await decodeDetailed(ch.samples, models: models, precise: true)
+                        precommitted.append((ch, (d?.text.isEmpty ?? true) ? nil : d))
+                        await precheckLastSeam(snapshot: snap, models: models)
+                        return d?.text ?? ""
+                    } else {
+                        return (try? await decode(ch.samples, models: models)) ?? ""
+                    }
                 }
+                if Task.isCancelled { return }
                 if !t.isEmpty { previewPieces.append(t) }
                 previewCommittedOffset += ch.samples.count
             }
             if Task.isCancelled { return }
-            let tailText = (try? await decode(chunks[chunks.count - 1].samples, models: models)) ?? ""
+            let tailText = await inferenceGate.withLock {
+                Task.isCancelled ? "" : ((try? await decode(chunks[chunks.count - 1].samples, models: models)) ?? "")
+            }
             if Task.isCancelled { return }
             let joined = (previewPieces + [tailText]).filter { !$0.isEmpty }.joined(separator: " ")
             if !joined.isEmpty { livePreviewText = joined }

@@ -514,3 +514,34 @@ enum Transcriber {
         return result
     }
 }
+
+/// Простая FIFO-очередь для сериализации обращений к Core ML / ASR-движку между
+/// живой диктовкой, предпросмотром, файлами и локальным HTTP API.
+@MainActor
+final class AsyncSerialGate {
+    private var locked = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    var isLocked: Bool { locked }
+
+    func withLock<T>(_ body: () async throws -> T) async rethrows -> T {
+        if !locked {
+            locked = true
+        } else {
+            await withCheckedContinuation { cont in
+                waiters.append(cont)
+            }
+        }
+        defer { release() }
+        return try await body()
+    }
+
+    private func release() {
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.resume()
+        } else {
+            locked = false
+        }
+    }
+}
