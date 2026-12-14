@@ -42,6 +42,7 @@ final class GigaAMTranscriber: ObservableObject {
     private var maxSymbolsPerFrame = 10
     private var segmenter: SentencePieceSegmenter?
     private var loadingTask: Task<Void, Never>?
+    private var hotwordCache: (revision: UInt64, minConfirmed: Int, bonus: Double, version: Version?, graph: HotwordGraph?)?
 
     // ── Live preview state (как у Parakeet) ──────────────────────────────────
     private var previewTask: Task<Void, Never>?
@@ -506,21 +507,34 @@ final class GigaAMTranscriber: ObservableObject {
     static let beamSize = 4
     static let hotwordBonus = 1.5
 
-    /// Термины для подсказки — правые части словаря правок (то, как слово должно быть
-    /// написано), но только несклоняемые на практике: латиница (Claude, API, DBS),
-    /// аббревиатуры (ФБС, СДЭК, ЭДО) и названия с заглавной. Обычное слово подсказка
-    /// тянет в точную форму: на проверке «на дашборде» стало «на дашборд».
+    /// Термины для подсказки — правые части АКТИВНЫХ правил словаря правок, но только
+    /// несклоняемые на практике: латиница (Claude, API, DBS), аббревиатуры (ФБС, СДЭК, ЭДО)
+    /// и названия с заглавной. Обычное слово подсказка тянет в точную форму: на проверке
+    /// «на дашборде» стало «на дашборд». Кэшируется до изменения словаря.
     private func buildHotwords(bonus: Double) -> HotwordGraph? {
         guard bonus > 0, let segmenter else { return nil }
+        let rev = CorrectionStore.shared.revision
+        let minConfirmed = AppSettings.shared.minConfirmedToApply
+        if let c = hotwordCache,
+           c.revision == rev, c.minConfirmed == minConfirmed,
+           c.bonus == bonus, c.version == loadedVersion {
+            return c.graph
+        }
         let graph = HotwordGraph(bonus: bonus)
         var seen = Set<String>()
         for entry in CorrectionStore.shared.allOrdered() {
+            guard entry.isActive(minConfirmed: minConfirmed),
+                  !DictionaryAudit.hasLikelyTypoInRight(wrong: entry.wrong, right: entry.right) else {
+                continue
+            }
             let phrase = entry.right.trimmingCharacters(in: CharacterSet.letters.union(.decimalDigits).inverted)
             guard !phrase.isEmpty, phrase.count <= 40, Self.isHotwordCandidate(phrase),
                   seen.insert(phrase).inserted else { continue }
             if let ids = segmenter.encode(phrase), ids.count <= 10 { graph.insert(ids) }
         }
-        return graph.count > 0 ? graph : nil
+        let built = graph.count > 0 ? graph : nil
+        hotwordCache = (rev, minConfirmed, bonus, loadedVersion, built)
+        return built
     }
 
     /// Оценки кусков из ресурсов приложения — для модели, скачанной до того, как они

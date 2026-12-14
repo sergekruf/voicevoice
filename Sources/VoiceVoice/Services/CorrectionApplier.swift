@@ -1,6 +1,7 @@
 import Foundation
 
 struct AppliedSubstitution: Hashable {
+    var entryId: Int64? = nil
     let wrong: String         // lowercased original phrase
     let right: String         // dictionary's stored "right" string
     let output: String        // что вставлено: `right`, при смене падежа — с окончанием сказанного
@@ -23,37 +24,69 @@ final class CorrectionApplier {
         let entry: CorrectionEntry
         let wrongWords: [String]      // lowercased word tokens of `wrong`
         let normalizedWrong: String   // normalized full phrase, for fuzzy compare
+        let contextWord: String?      // normalized preceding word if rule is context-bound
+    }
+
+    private let cacheLock = NSLock()
+    private var cachedRevision: UInt64 = 0
+    private var cachedMinConfirmed: Int = -1
+    private var cachedPrepared: [PreparedEntry] = []
+
+    private func preparedEntries(minConfirmed: Int) -> [PreparedEntry] {
+        let rev = store.revision
+        cacheLock.lock()
+        if rev == cachedRevision && minConfirmed == cachedMinConfirmed {
+            let hit = cachedPrepared
+            cacheLock.unlock()
+            return hit
+        }
+        cacheLock.unlock()
+
+        let entries = store.allOrdered()
+        let built: [PreparedEntry] = entries.compactMap { entry in
+            guard shouldApply(entry, minConfirmed: minConfirmed) else { return nil }
+            // Правила с пунктуацией внутри левой части («наля, моду») не имеют шансов
+            // совпасть и только зря перебираются на каждом токене.
+            guard !DictionaryAudit.hasUnmatchablePunctuation(inWrong: entry.wrong) else { return nil }
+            let words = Tokenizer.tokenize(entry.wrong)
+                .filter { $0.isWord }
+                .map { $0.text.lowercased() }
+            guard !words.isEmpty else { return nil }
+            let normalized = words.joined(separator: " ").normalizedForFuzzy()
+            let rawCtx = entry.contextBefore?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let ctx = rawCtx.isEmpty ? nil : rawCtx.normalizedForFuzzy()
+            return PreparedEntry(entry: entry, wrongWords: words, normalizedWrong: normalized, contextWord: ctx)
+        }
+        .sorted { (a, b) -> Bool in
+            if a.wrongWords.count != b.wrongWords.count {
+                return a.wrongWords.count > b.wrongWords.count
+            }
+            if (a.contextWord != nil) != (b.contextWord != nil) {
+                return a.contextWord != nil
+            }
+            return a.entry.netScore > b.entry.netScore
+        }
+
+        cacheLock.lock()
+        cachedRevision = rev
+        cachedMinConfirmed = minConfirmed
+        cachedPrepared = built
+        cacheLock.unlock()
+        return built
     }
 
     /// Apply learned corrections. For each input position we try the longest matching dictionary
     /// entry first; if no entry matches exactly AND fuzzy matching is on, we also try fuzzy
     /// matches (Levenshtein on normalized form, within threshold).
     func apply(to raw: String, fuzzy fuzzyOverride: Bool? = nil, inflect: Bool = true) -> ApplyResult {
-        let tokens = Tokenizer.tokenize(raw)
-        let entries = store.allOrdered()
-        guard !entries.isEmpty else {
+        let minConfirmed = settings.minConfirmedToApply
+        let prepared = preparedEntries(minConfirmed: minConfirmed)
+        guard !prepared.isEmpty else {
             return ApplyResult(text: raw, substitutions: [])
         }
-
-        let minConfirmed = settings.minConfirmedToApply
+        let tokens = Tokenizer.tokenize(raw)
         let fuzzyOn = fuzzyOverride ?? settings.fuzzyMatching
         let fuzzyThreshold = settings.fuzzyThreshold
-
-        let prepared: [PreparedEntry] = entries.compactMap { entry in
-            guard shouldApply(entry, minConfirmed: minConfirmed) else { return nil }
-            let words = Tokenizer.tokenize(entry.wrong)
-                .filter { $0.isWord }
-                .map { $0.text.lowercased() }
-            guard !words.isEmpty else { return nil }
-            let normalized = words.joined(separator: " ").normalizedForFuzzy()
-            return PreparedEntry(entry: entry, wrongWords: words, normalizedWrong: normalized)
-        }
-        .sorted { (a, b) -> Bool in
-            if a.wrongWords.count != b.wrongWords.count {
-                return a.wrongWords.count > b.wrongWords.count
-            }
-            return a.entry.netScore > b.entry.netScore
-        }
 
         var outTokens: [Token] = []
         var subs: [AppliedSubstitution] = []
@@ -70,6 +103,7 @@ final class CorrectionApplier {
 
             // First pass: exact phrase match.
             for prep in prepared {
+                guard Self.contextMatches(prep.contextWord, before: i, in: tokens) else { continue }
                 if let endIdx = matchExact(prep.wrongWords, startingAt: i, in: tokens) {
                     appendSub(prep: prep, fuzzy: false, original: tok.text, into: &outTokens, subs: &subs)
                     i = endIdx
@@ -82,6 +116,7 @@ final class CorrectionApplier {
             // До нечёткого: оно поймало бы такое слово целиком и съело окончание.
             if inflect {
                 for prep in prepared where prep.wrongWords.count == 1 {
+                    guard Self.contextMatches(prep.contextWord, before: i, in: tokens) else { continue }
                     if let word = Self.inflected(tok.text, wrong: prep.wrongWords[0], right: prep.entry.right,
                                                  threshold: fuzzyOn ? fuzzyThreshold : 0) {
                         appendSub(prep: prep, output: word, fuzzy: true, original: tok.text, into: &outTokens, subs: &subs)
@@ -94,6 +129,7 @@ final class CorrectionApplier {
             // Third pass: fuzzy phrase match (Levenshtein on normalized input vs entry).
             if fuzzyOn {
                 for prep in prepared {
+                    guard Self.contextMatches(prep.contextWord, before: i, in: tokens) else { continue }
                     if let endIdx = matchFuzzy(prep, startingAt: i, in: tokens, threshold: fuzzyThreshold) {
                         // Движок уже написал исправление в другом падеже («Селимханову»):
                         // нечёткое совпадение с ослышкой не повод срезать окончание.
@@ -116,6 +152,23 @@ final class CorrectionApplier {
         return ApplyResult(text: Tokenizer.join(outTokens), substitutions: subs)
     }
 
+    /// Проверяет, что непосредственно перед позицией `index` в том же предложении стоит
+    /// слово `expected` (если у правила задан `contextBefore`).
+    private static func contextMatches(_ expected: String?, before index: Int, in tokens: [Token]) -> Bool {
+        guard let expected else { return true }
+        var j = index - 1
+        while j >= 0 {
+            if tokens[j].isWord {
+                return tokens[j].text.normalizedForFuzzy() == expected
+            }
+            if tokens[j].text.contains(where: { ".!?…\n".contains($0) }) {
+                return false
+            }
+            j -= 1
+        }
+        return false
+    }
+
     private func appendSub(prep: PreparedEntry, output: String? = nil, fuzzy: Bool, original: String,
                            into outTokens: inout [Token], subs: inout [AppliedSubstitution]) {
         var text = output ?? prep.entry.right
@@ -128,6 +181,7 @@ final class CorrectionApplier {
         }
         outTokens.append(Token(kind: .word, text: text))
         subs.append(AppliedSubstitution(
+            entryId: prep.entry.id,
             wrong: prep.entry.wrong.lowercased(),
             right: prep.entry.right,
             output: text,

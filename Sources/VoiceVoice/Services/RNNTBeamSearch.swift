@@ -112,7 +112,7 @@ enum RNNTBeamSearch {
 /// Дерево терминов по токенам модели. Совпадение копит прибавку `bonus` за токен;
 /// обрыв снимает накопленное и пробует начать заново с корня. Завершённый термин
 /// фиксирует прибавку.
-final class HotwordGraph {
+final class HotwordGraph: @unchecked Sendable {
     private struct Node { var children: [Int: Int] = [:]; var isEnd = false }
     private var nodes = [Node()]
     let bonus: Double

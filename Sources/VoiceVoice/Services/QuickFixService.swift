@@ -133,10 +133,21 @@ final class QuickFixService {
                 TextInserter.shared.copyOnly(right)
             }
             // В словарь — только если правило не испортит другие фразы: левая часть не
-            // обычное русское слово (или замена — название/аббревиатура). Та же проверка,
-            // что у ревизии словаря.
-            let learned = !DictionaryAudit.isRealRussian(wrong) || DictionaryAudit.looksLikeProperNameFix(wrong: wrong, right: right)
-            if learned { CorrectionStore.shared.addManual(wrong: wrong, right: right, contextBefore: nil) }
+            // обычное русское/английское слово (или замена — созвучное название/транслит),
+            // без знаков препинания в шаблоне и без опечаток.
+            let safeRussian = !DictionaryAudit.isRealRussian(wrong)
+                || DictionaryAudit.looksLikeProperNameFix(wrong: wrong, right: right)
+                || DictionaryAudit.isSpacingFix(wrong: wrong, right: right)
+            let safeEnglish = !DictionaryAudit.isRealEnglish(wrong)
+                || DictionaryAudit.isSameSoundTransliteration(wrong: wrong, right: right)
+                || DictionaryAudit.isSpacingFix(wrong: wrong, right: right)
+            let learned = safeRussian && safeEnglish
+                && !DictionaryAudit.hasUnmatchablePunctuation(inWrong: wrong)
+                && !DictionaryAudit.hasLikelyTypoInRight(wrong: wrong, right: right)
+            if learned {
+                TextChangeWatcher.shared.noteExternalFix(wrong: wrong, right: right)
+                CorrectionStore.shared.addManual(wrong: wrong, right: right, contextBefore: nil)
+            }
             DebugLog.log("QuickFix: «\(wrong)» → «\(right)» — заменено: \(replaced), в словаре: \(learned)")
             HUDManager.shared.showQuickFixResult(wrong: wrong, right: right, learned: learned, replaced: replaced)
         }

@@ -208,8 +208,8 @@ private struct AddCorrectionSheet: View {
 
 /// Обёртка для `.sheet(item:)` — массив находок сам по себе не Identifiable.
 private struct AuditResult: Identifiable {
+    let id = UUID()
     let findings: [DictionaryAudit.Finding]
-    var id: Int { findings.count }
 }
 
 /// Результаты ревизии: что предлагается убрать и почему. Ничего не удаляется без

@@ -610,11 +610,12 @@ final class AppController: ObservableObject {
         appliedText = PunctuationFixer.restoreQuestionMarks(merged)
         lastSubstitutions = applyResult.substitutions
 
-        // Bump persistent counters for the Dashboard.
+        // Bump persistent counters for the Dashboard + обновим дату применения сработавших правил.
         if !applyResult.substitutions.isEmpty {
             let fuzzy = applyResult.substitutions.filter { $0.fuzzy }.count
             settings.totalSubstitutions += applyResult.substitutions.count
             settings.fuzzySubstitutions += fuzzy
+            corrections.markUsed(ids: applyResult.substitutions.compactMap(\.entryId))
         }
 
         var record = TranscriptionRecord(

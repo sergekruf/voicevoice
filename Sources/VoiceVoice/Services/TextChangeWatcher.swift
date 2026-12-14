@@ -24,14 +24,17 @@ final class TextChangeWatcher {
 
     private var watchedElement: AXUIElement?
     private var watchedAppPid: pid_t = 0
+    private var watchedPlaceholder: String?
     private var originalPasted: String = ""
     private var boundary: PasteBoundary?
     private var boundaryRetries: Int = 0
     private let maxBoundaryRetries = 5
     /// Last "edited paste region" we processed — for change detection.
     private var lastEdited: String = ""
-    /// Pairs we've already recorded this session — avoids duplicate toasts.
-    private var learnedKeys: Set<String> = []
+    /// Пары, уже записанные в этой сессии слежения (`wrongLower → (right, context)`).
+    /// Если пользователь задумался посреди печати и дописал слово секундой позже,
+    /// промежуточная запись заменяется финальной вместо блокировки обновления.
+    private var sessionLearned: [String: (right: String, context: String?)] = [:]
     /// Substitutions the dictionary applied to THIS dictation — needed to recognise
     /// a revert (user changed our substitution back) and penalise the entry instead
     /// of learning a reverse pair («code → код»).
@@ -125,11 +128,13 @@ final class TextChangeWatcher {
 
         self.watchedElement = element
         self.watchedAppPid = pid
+        self.watchedPlaceholder = Self.readPlaceholder(from: element)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         self.originalPasted = pastedText
         self.boundary = nil
         self.boundaryRetries = 0
         self.lastEdited = pastedText
-        self.learnedKeys = []
+        self.sessionLearned = [:]
         self.appliedSubs = appliedSubstitutions
         self.rejectedKeys = []
         self.inactivityDeadline = Date().addingTimeInterval(totalTimeout)
@@ -153,16 +158,24 @@ final class TextChangeWatcher {
         DebugLog.log("Watcher: started polling pid=\(pid), pasted=\"\(pastedText.prefix(60))\"")
     }
 
+    /// Сообщить слежению, что правка «wrong → right» уже внесена через QuickFix:
+    /// избавляет от повторной записи и второго тоста через секунду.
+    func noteExternalFix(wrong: String, right: String) {
+        guard watchedElement != nil else { return }
+        sessionLearned[wrong.lowercased()] = (right: right, context: nil)
+    }
+
     func stopWatching() {
         // Flush any pending edit before we tear the session down — but ONLY if the
         // value survived at least one stable poll (~0.3 s idle). Otherwise the user hit
         // Enter / switched apps MID-TYPING, and we'd learn a truncated word
         // («кодом → кодо») — the stability window exists precisely against that.
-        if pendingChanges, stablePollCount >= 1, !lastEdited.isEmpty, !originalPasted.isEmpty {
+        if pendingChanges, stablePollCount >= 1, !lastEdited.isEmpty, !originalPasted.isEmpty,
+           Self.isStillSameDictation(pasted: originalPasted, edited: lastEdited) {
             DebugLog.log("Watcher: flushing pending diff before stopping")
             learnFromDiff(pasted: originalPasted, edited: lastEdited)
         } else if pendingChanges {
-            DebugLog.log("Watcher: dropping mid-typing pending diff (no stable poll)")
+            DebugLog.log("Watcher: dropping mid-typing or unrelated pending diff")
             // Сообщение ушло сразу после правки — полный текст есть уже только в ленте.
             if messageSent, !originalPasted.isEmpty {
                 ScreenLearner.shared.learnFromSentMessage(pasted: originalPasted, pid: watchedAppPid,
@@ -179,11 +192,12 @@ final class TextChangeWatcher {
         workspaceObserver = nil
         watchedElement = nil
         watchedAppPid = 0
+        watchedPlaceholder = nil
         originalPasted = ""
         boundary = nil
         boundaryRetries = 0
         lastEdited = ""
-        learnedKeys.removeAll()
+        sessionLearned.removeAll()
         appliedSubs = []
         rejectedKeys.removeAll()
         pendingChanges = false
@@ -191,6 +205,23 @@ final class TextChangeWatcher {
     }
 
     // MARK: - Tick
+
+    /// Известные строки-плейсхолдеры пустых полей ввода (например, Orca отдаёт
+    /// плейсхолдер как обычный `AXValue`, когда сообщение отправлено).
+    private static let knownPlaceholders: [String] = [
+        "спросите о чём угодно, @ или /",
+        "спросите о чем угодно, @ или /",
+        "написать сообщение...",
+        "напишите сообщение...",
+    ]
+
+    private func isFieldEmptyOrPlaceholder(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        if let ph = watchedPlaceholder, !ph.isEmpty, trimmed == ph { return true }
+        let low = trimmed.lowercased()
+        return Self.knownPlaceholders.contains(low)
+    }
 
     private func tick() {
         if Date() > inactivityDeadline {
@@ -204,11 +235,9 @@ final class TextChangeWatcher {
             stopWatching()
             return
         }
-        // После отправки поле пустое — или с одним переносом строки (Claude): это тоже
-        // «отправлено», а не правка. Раньше перенос принимался за новый текст поля, и
-        // правка перед отправкой сравнивалась с пустотой.
-        if newText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            DebugLog.log("Watcher: field empty (message sent?), stopping")
+        // После отправки поле пустое, с одним переносом строки или с текстом плейсхолдера.
+        if isFieldEmptyOrPlaceholder(newText) {
+            DebugLog.log("Watcher: field empty or placeholder (message sent?), stopping")
             messageSent = true
             stopWatching()
             return
@@ -235,8 +264,16 @@ final class TextChangeWatcher {
             stopWatching()
             return
         }
-        if edited.isEmpty {
-            DebugLog.log("Watcher: paste region erased, stopping")
+        if isFieldEmptyOrPlaceholder(edited) {
+            DebugLog.log("Watcher: paste region erased/placeholder, stopping")
+            stopWatching()
+            return
+        }
+        // Защита от подмены всего поля (смена вкладки чата со своим черновиком, вставка URL,
+        // новое сообщение поверх пустых границ): если это уже совсем другой текст — выходим.
+        if !Self.isStillSameDictation(pasted: originalPasted, edited: edited) {
+            DebugLog.log("Watcher: текст в поле сменился целиком — прекращаю слежение")
+            pendingChanges = false
             stopWatching()
             return
         }
@@ -263,12 +300,37 @@ final class TextChangeWatcher {
         inactivityDeadline = Date().addingTimeInterval(totalTimeout)
     }
 
+    /// Проверяет, что `edited` — это всё ещё правка `pasted`, а не совершенно другой
+    /// текст (чужой черновик при переключении чата, вставленная ссылка, новое сообщение).
+    static func isStillSameDictation(pasted: String, edited: String) -> Bool {
+        let a = ScreenLearner.normalizedWords(pasted)
+        let b = ScreenLearner.normalizedWords(edited)
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        if a.count <= 3 {
+            // Короткая диктовка (1–3 слова) может быть исправлена целиком, но не в длинный абзац.
+            return b.count <= max(6, a.count * 3)
+        }
+        // Сильное сжатие или разрастание текста (например, вопрос из 10 слов заменили на URL).
+        if b.count * 3 < a.count || b.count > a.count * 3 {
+            return false
+        }
+        let common = ScreenLearner.alignedPairs(a, b).count
+        let ratio = Double(common) / Double(min(a.count, b.count))
+        return ratio >= 0.45
+    }
+
     // MARK: - Diff learning
+
+    struct EditBlock {
+        let wrong: String
+        let right: String
+        let contextBefore: String?
+    }
 
     private func learnFromDiff(pasted: String, edited: String) {
         var learned: [(wrong: String, right: String)] = []
-        for block in Self.editBlocks(pasted: pasted, edited: edited) {
-            record(wrong: block.wrong, right: block.right, into: &learned)
+        for block in Self.editBlocksWithContext(pasted: pasted, edited: edited) {
+            record(wrong: block.wrong, right: block.right, contextBefore: block.contextBefore, into: &learned)
         }
 
         if !learned.isEmpty {
@@ -281,31 +343,45 @@ final class TextChangeWatcher {
     /// подряд идущих изменённых слов. Общая для слежения за полем и обучения по снимку
     /// окна (ScreenLearner).
     static func editBlocks(pasted: String, edited: String) -> [(wrong: String, right: String)] {
+        editBlocksWithContext(pasted: pasted, edited: edited).map { ($0.wrong, $0.right) }
+    }
+
+    static func editBlocksWithContext(pasted: String, edited: String) -> [EditBlock] {
         let oldTokens = Tokenizer.tokenize(pasted)
         let newTokens = Tokenizer.tokenize(edited)
         let ops = DiffEngine.diff(oldTokens, newTokens)
 
-        var blocks: [(wrong: String, right: String)] = []
+        var blocks: [EditBlock] = []
         var i = 0
+        var lastEqualWord: String? = nil
+        var sentenceBreakSinceLastWord = true
+
         while i < ops.count {
-            // Skip equal runs.
+            // Skip equal runs, tracking preceding word within the same sentence.
             while i < ops.count {
-                if case .equal = ops[i] { i += 1 } else { break }
+                if case .equal(let t) = ops[i] {
+                    if t.isWord {
+                        lastEqualWord = t.text.lowercased()
+                        sentenceBreakSinceLastWord = false
+                    } else if t.text.contains(where: { ".!?…\n".contains($0) }) {
+                        sentenceBreakSinceLastWord = true
+                    }
+                    i += 1
+                } else {
+                    break
+                }
             }
             if i >= ops.count { break }
 
-            // Collect a non-equal block, but FOLD non-word equal tokens (spaces, punctuation)
-            // between non-equal ops into the same block. Otherwise diff(клод кодом → Claude Code)
-            // produces replace(клод,Claude) · equal(" ") · replace(кодом,Code) — and the inner
-            // equal-space splits what is really a single edit into two single-word entries.
+            let blockContext: String? = sentenceBreakSinceLastWord ? nil : lastEqualWord
+
+            // Collect a non-equal block, folding non-word equal tokens (spaces) between edits.
             var deletedWords: [String] = []
             var insertedTokens: [Token] = []
             collect: while i < ops.count {
                 switch ops[i] {
                 case .equal(let t):
                     if t.isWord { break collect }
-                    // Non-word equal: look ahead — if more non-equal ops follow before any
-                    // equal-word op, swallow this filler. Otherwise stop the block.
                     var j = i
                     var filler: [Token] = []
                     while j < ops.count {
@@ -315,10 +391,12 @@ final class TextChangeWatcher {
                             j += 1
                         } else { break }
                     }
-                    // What's at j? End of ops, equal-word, or non-equal?
                     if j >= ops.count { break collect }
-                    if case .equal = ops[j] { break collect } // hit equal-word — block ends
-                    // Non-equal op follows → swallow filler into inserted side and continue.
+                    if case .equal = ops[j] { break collect }
+                    // Разделитель предложений разрывает блок правок.
+                    if filler.contains(where: { $0.text.contains(where: { ".!?…\n".contains($0) }) }) {
+                        break collect
+                    }
                     for f in filler { insertedTokens.append(f) }
                     i = j
                 case .delete(let t):
@@ -328,7 +406,10 @@ final class TextChangeWatcher {
                     insertedTokens.append(t)
                     i += 1
                 case .replace(let oldT, let newT):
-                    if oldT.isWord { deletedWords.append(oldT.text) }
+                    if oldT.isWord {
+                        // DiffEngine.collapseToReplace уже мог склеить фразу в один токен.
+                        deletedWords.append(contentsOf: oldT.text.split(whereSeparator: \.isWhitespace).map(String.init))
+                    }
                     insertedTokens.append(newT)
                     i += 1
                 }
@@ -339,18 +420,64 @@ final class TextChangeWatcher {
             let insertedString = Self.collapseSpaces(insertedTokens.map { $0.text }.joined())
             if insertedString.isEmpty { continue }
 
-            // Always store the whole edited block as a single phrase entry. Splitting
-            // ["клод", "кодом"] → ["Claude", "Code"] into two single-word entries means
-            // "кодом" alone (in an unrelated sentence) would later get rewritten to "Code",
-            // which is wrong. The phrase "клод кодом" → "Claude Code" only applies when both
-            // words appear together.
-            let deletedPhrase = deletedWords.joined(separator: " ")
-            blocks.append((wrong: deletedPhrase, right: insertedString))
+            let trimmed = Self.stripInflectionEdges(deletedWords: deletedWords,
+                                                    insertedString: insertedString,
+                                                    precedingWord: blockContext)
+            guard !trimmed.wrong.isEmpty, !trimmed.right.isEmpty else { continue }
+            blocks.append(trimmed)
+
+            // После изменённого блока последним словом предложения становится его правый край.
+            if let tail = trimmed.right.split(whereSeparator: \.isWhitespace).last {
+                lastEqualWord = String(tail).lowercased()
+                sentenceBreakSinceLastWord = false
+            }
         }
         return blocks
     }
 
-    private func record(wrong: String, right: String, into learned: inout [(wrong: String, right: String)]) {
+    /// Отрезает с краёв многословного блока обычные русские слова, у которых изменилось
+    /// только окончание согласования («привязана Саларева → привязано Саларьево» →
+    /// «Саларева → Саларьево», контекст: «привязана»).
+    private static func stripInflectionEdges(deletedWords: [String],
+                                             insertedString: String,
+                                             precedingWord: String?) -> EditBlock {
+        var wWords = deletedWords
+        var rWords = insertedString.split(whereSeparator: \.isWhitespace).map(String.init)
+        var ctx = precedingWord
+
+        while wWords.count >= 2, rWords.count >= 2,
+              isPureRussianInflectionPair(wWords[0], rWords[0]) {
+            ctx = rWords[0].lowercased()
+            wWords.removeFirst()
+            rWords.removeFirst()
+        }
+        while wWords.count >= 2, rWords.count >= 2,
+              let wl = wWords.last, let rl = rWords.last,
+              isPureRussianInflectionPair(wl, rl) {
+            wWords.removeLast()
+            rWords.removeLast()
+        }
+        return EditBlock(wrong: wWords.joined(separator: " "),
+                         right: rWords.joined(separator: " "),
+                         contextBefore: ctx)
+    }
+
+    /// Два разных настоящих русских слова с общей основой (≥3 букв), отличающиеся лишь
+    /// окончанием («привязана» / «привязано», «выбрана» / «выбрано»).
+    private static func isPureRussianInflectionPair(_ a: String, _ b: String) -> Bool {
+        let al = a.lowercased().replacingOccurrences(of: "ё", with: "е")
+        let bl = b.lowercased().replacingOccurrences(of: "ё", with: "е")
+        guard al != bl, al.count >= 4, bl.count >= 4,
+              DictionaryAudit.isRealRussian(al), DictionaryAudit.isRealRussian(bl) else {
+            return false
+        }
+        let common = al.commonPrefix(with: bl).count
+        let maxLen = max(al.count, bl.count)
+        return common >= max(3, maxLen - 3) && al.levenshteinDistance(to: bl) <= 2
+    }
+
+    private func record(wrong: String, right: String, contextBefore: String?,
+                        into learned: inout [(wrong: String, right: String)]) {
         // Пользователь стёр/заменил то, что подставил СЛОВАРЬ (wrong == right одной из
         // применённых замен) → это откат автозамены. Штрафуем исходную запись; обратную
         // пару («code → код») НЕ учим — иначе в словаре заводятся противоборствующие
@@ -362,23 +489,47 @@ final class TextChangeWatcher {
                 rejectedKeys.insert(rejKey)
                 DebugLog.log("Watcher: auto-substitution reverted — penalised \(sub.wrong)→\(sub.right)")
             }
-            // Чистый откат к исходному слову — новой пары нет.
             if right.normalizedForFuzzy() == sub.wrong.normalizedForFuzzy() { return }
-            // Заменил на ТРЕТИЙ вариант — правильная пара: сырое слово → новый текст
-            // (wrong-стороной должно быть то, что реально приходит от движка).
-            recordPlain(wrong: sub.wrong, right: right, into: &learned)
+            recordPlain(wrong: sub.wrong, right: right, contextBefore: sub.context ?? contextBefore, into: &learned)
             return
         }
-        recordPlain(wrong: wrong, right: right, into: &learned)
+        recordPlain(wrong: wrong, right: right, contextBefore: contextBefore, into: &learned)
     }
 
-    private func recordPlain(wrong: String, right: String, into learned: inout [(wrong: String, right: String)]) {
-        guard isLearnable(wrong: wrong, right: right) else { return }
+    private func recordPlain(wrong: String, right: String, contextBefore: String?,
+                             into learned: inout [(wrong: String, right: String)]) {
+        let storedContext = Self.effectiveContext(wrong: wrong, right: right, candidateContext: contextBefore)
+        guard isLearnable(wrong: wrong, right: right, contextBefore: storedContext) else { return }
         let key = wrong.lowercased()
-        if learnedKeys.contains(key) { return }
-        CorrectionStore.shared.recordConfirmation(wrong: key, right: right, contextBefore: nil)
+        if let prev = sessionLearned[key] {
+            if prev.right == right && prev.context == storedContext { return }
+            // Пользователь дописал или поправил то же слово в этой же сессии — убираем
+            // промежуточный вариант («роутер → rou») и сохраняем финальный.
+            CorrectionStore.shared.removeLearned(wrong: key, right: prev.right)
+            DebugLog.log("Watcher: updating in-session edit «\(key)»: «\(prev.right)» → «\(right)»")
+        }
+        CorrectionStore.shared.recordConfirmation(wrong: key, right: right, contextBefore: storedContext)
         learned.append((wrong: wrong, right: right))
-        learnedKeys.insert(key)
+        sessionLearned[key] = (right: right, context: storedContext)
+    }
+
+    /// Короткие буквенно-цифровые индексы («m4 → AM4», «s3», «v4») глобально опасны —
+    /// привязываем их к предыдущему содержательному слову («giga + m4 → AM4»).
+    private static func requiresContext(wrong: String, right: String) -> Bool {
+        let w = wrong.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !w.contains(" "), w.count <= 3 else { return false }
+        let hasDigit = w.contains(where: \.isNumber)
+        let hasAsciiLetter = w.contains(where: { $0.isASCII && $0.isLetter })
+        return hasDigit && hasAsciiLetter
+    }
+
+    private static func effectiveContext(wrong: String, right: String, candidateContext: String?) -> String? {
+        guard requiresContext(wrong: wrong, right: right) else { return nil }
+        guard let ctx = candidateContext?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              ctx.count >= 2, !stopWords.contains(ctx.replacingOccurrences(of: "ё", with: "е")) else {
+            return nil
+        }
+        return ctx
     }
 
     /// Частые служебные слова. Одиночную замену такого слова («в»→«на», «и»→«а»)
@@ -387,71 +538,124 @@ final class TextChangeWatcher {
         "и", "в", "во", "не", "что", "он", "на", "я", "с", "со", "как", "а", "то", "все",
         "она", "так", "его", "но", "да", "ты", "к", "у", "же", "вы", "за", "бы", "по",
         "только", "ее", "мне", "было", "вот", "от", "меня", "о", "из", "ему", "теперь",
-        "или", "ни", "об", "до", "вас", "нас", "это", "это", "для", "ли",
+        "или", "ни", "об", "до", "вас", "нас", "это", "для", "ли",
         "the", "a", "an", "of", "to", "in", "is", "it", "and", "or", "for",
     ]
 
     /// D — «умный фильтр захвата»: учим пару только если она похожа на ошибку
     /// РАСПОЗНАВАНИЯ, а не на смысловую правку пользователя.
     /// internal ради отладочного прогона `VoiceVoice --learn-test`.
-    func isLearnable(wrong: String, right: String) -> Bool {
+    func isLearnable(wrong: String, right: String, contextBefore: String? = nil) -> Bool {
         let w = wrong.trimmingCharacters(in: .whitespacesAndNewlines)
         let r = right.trimmingCharacters(in: .whitespacesAndNewlines)
         if w.isEmpty || r.isEmpty { return false }
         if w.count < 2 || r.count < 2 { return false }
         if w.lowercased() == r.lowercased() { return false }
 
-        // Длинные куски — почти всегда смысловой правок/перефраз, а не misrecognition.
-        let wWords = w.split(whereSeparator: { $0.isWhitespace }).count
-        let rWords = r.split(whereSeparator: { $0.isWhitespace }).count
+        // Знак препинания в левой части делает правило невыполнимым в CorrectionApplier,
+        // а на конце правой — вставляет мусорную пунктуацию в середину будущих фраз.
+        if DictionaryAudit.hasUnmatchablePunctuation(inWrong: w) { return false }
+        if let last = r.last, ".,;:!?-–—'\"".contains(last) { return false }
+
+        // Короткие индексы вида «m4 → AM4» без предыдущего слова ломают любые «M4».
+        if Self.requiresContext(wrong: w, right: r), contextBefore == nil {
+            DebugLog.log("Watcher: не учим «\(w)» → «\(r)» без слова-контекста")
+            return false
+        }
+
+        // Опечатка или недописанный обрубок в правой части («Content → конетнт», «роутер → rou»).
+        if DictionaryAudit.hasLikelyTypoInRight(wrong: w, right: r) {
+            DebugLog.log("Watcher: не учим «\(w)» → «\(r)» — похоже на опечатку или обрубок справа")
+            return false
+        }
+
+        // Длинные куски — почти всегда смысловой перефраз, а не ослышка.
+        let wParts = w.split(whereSeparator: { $0.isWhitespace })
+        let rParts = r.split(whereSeparator: { $0.isWhitespace })
+        let wWords = wParts.count
+        let rWords = rParts.count
         if wWords > 4 || rWords > 4 { return false }
         if w.count > 40 || r.count > 40 { return false }
-        // Сильно разное число слов = вставка/удаление контента, а не замена.
         if abs(wWords - rWords) > 1 { return false }
-        // Одиночное стоп-слово как «было» — отсекаем («в»→«на»).
+
+        // Висячий однобуквенный предлог/союз на конце правой части («ВБС → ВБ с», «тонку → тонкая и») —
+        // предлог относился к следующему слову конкретной фразы, а не к самому термину.
+        if rWords >= 2, let tail = rParts.last, tail.count == 1, tail.first?.isLetter == true,
+           tail.first?.isLowercase == true {
+            DebugLog.log("Watcher: не учим «\(w)» → «\(r)» — висячий предлог/союз на конце")
+            return false
+        }
+
+        // Одиночное стоп-слово слева — отсекаем («в»→«на»).
         if wWords == 1, Self.stopWords.contains(w.lowercased().replacingOccurrences(of: "ё", with: "е")) {
             return false
         }
-        // Замена НОРМАЛЬНОГО слова словарю противопоказана: правило применяется ко
-        // всем будущим текстам без разбора контекста, поэтому «боты» → «бота» или
-        // «задаче» → «задачам» (правки под конкретную фразу) ломают любую другую
-        // фразу с этим словом. Именно так словарь и замусорился: 102 из 108 правил
-        // ни разу не применились, часть была вредной — см. DictionaryAudit.
-        // Исключение — нормализация названий («пеке» → «ПЭК»).
-        if DictionaryAudit.isRealRussian(w), !DictionaryAudit.looksLikeProperNameFix(wrong: w, right: r) {
-            DebugLog.log("Watcher: не учим «\(w)» → «\(r)» — «\(w)» обычное слово (контекстная правка)")
-            return false
+
+        // Замена обычного русского или английского слова без контекста портит будущие фразы.
+        if contextBefore == nil {
+            if DictionaryAudit.isRealRussian(w),
+               !DictionaryAudit.looksLikeProperNameFix(wrong: w, right: r),
+               !DictionaryAudit.isSpacingFix(wrong: w, right: r) {
+                DebugLog.log("Watcher: не учим «\(w)» → «\(r)» — «\(w)» обычное русское слово")
+                return false
+            }
+            if DictionaryAudit.isRealEnglish(w),
+               !DictionaryAudit.isSpacingFix(wrong: w, right: r),
+               !DictionaryAudit.isSameSoundTransliteration(wrong: w, right: r) {
+                DebugLog.log("Watcher: не учим «\(w)» → «\(r)» — «\(w)» обычное английское слово")
+                return false
+            }
         }
 
         // Главный фильтр: похоже ли это на ошибку распознавания.
-        return looksLikeRecognitionFix(w, r)
+        return looksLikeRecognitionFix(w, r, wWords: wWords, rWords: rWords)
     }
 
     /// Эвристика «это ошибка распознавания, а не перефраз»:
-    ///  • кросс-скрипт (рус слышим как англоязычный термин) — классический реальный
-    ///    кейс «клод код»→«Claude Code», для него Левенштейн неинформативен → разрешаем;
-    ///  • один скрипт — требуем близость по написанию (опечатка/оговорка), отсекаем
-    ///    далёкие замены вроде «хорошо»→«отлично».
-    private func looksLikeRecognitionFix(_ w: String, _ r: String) -> Bool {
+    ///  • кросс-скрипт («клод код»→«Claude Code», «чпек»→«jpg») — требуем фонетическую близость;
+    ///  • один скрипт — требуем близость по написанию (при склейке/расклейке слов — строже,
+    ///    чтобы отсечь оговорки речи вроде «влази делал»→«влазил»).
+    private func looksLikeRecognitionFix(_ w: String, _ r: String, wWords: Int, rWords: Int) -> Bool {
         let wl = w.lowercased().replacingOccurrences(of: "ё", with: "е")
         let rl = r.lowercased().replacingOccurrences(of: "ё", with: "е")
         let wCyr = Self.hasCyrillic(wl), rCyr = Self.hasCyrillic(rl)
         let wLat = Self.hasLatin(wl), rLat = Self.hasLatin(rl)
-        if (wCyr && rLat && !rCyr) || (wLat && rCyr && !wCyr) { return true }
-        if Self.similarSpelling(wl, rl) { return true }
+        let isCrossScript = (wCyr && rLat && !rCyr && !wLat)
+            || (wLat && rCyr && !wCyr && !rLat)
+            || ((wCyr && wLat) != (rCyr && rLat))
+        if isCrossScript {
+            let ok = DictionaryAudit.phoneticMatch(wrong: wl, right: rl, maxRatio: 0.55)
+            if !ok {
+                DebugLog.log("Watcher: не учим «\(w)» → «\(r)» — кросс-скрипт без созвучия")
+            }
+            return ok
+        }
+        if wWords != rWords {
+            // Склейка/расклейка разного числа слов («вент система → Вентсистема», «влк → в ЛК»):
+            // сравниваем буквы без пробелов с жёстким порогом 0.30 (отсекает «влази делал → влазил»).
+            let wa = wl.filter { !$0.isWhitespace }
+            let ra = rl.filter { !$0.isWhitespace }
+            let ok = Self.similarSpelling(wa, ra, maxRatio: 0.30)
+            if !ok {
+                DebugLog.log("Watcher: не учим «\(w)» → «\(r)» — разное число слов и далёкие буквы")
+            }
+            return ok
+        }
+        if Self.similarSpelling(wl, rl, maxRatio: 0.50) { return true }
         // Латиница: движок пишет английское слово «как слышит» — «VIK» вместо «week»,
         // «setch» вместо «search». По буквам такие пары далеки, по звучанию — одно слово.
-        if wLat, rLat, !wCyr, !rCyr, Self.similarSpelling(Self.latinSoundKey(wl), Self.latinSoundKey(rl)) {
+        if wLat, rLat, !wCyr, !rCyr,
+           Self.similarSpelling(Self.latinSoundKey(wl), Self.latinSoundKey(rl), maxRatio: 0.50) {
             return true
         }
         DebugLog.log("Watcher: не учим «\(w)» → «\(r)» — непохоже на ошибку распознавания (другое слово)")
         return false
     }
 
-    private static func similarSpelling(_ a: String, _ b: String) -> Bool {
+    private static func similarSpelling(_ a: String, _ b: String, maxRatio: Double = 0.5) -> Bool {
         let maxLen = max(a.count, b.count)
         guard maxLen > 0 else { return false }
-        return Double(a.levenshteinDistance(to: b)) / Double(maxLen) <= 0.5
+        return Double(a.levenshteinDistance(to: b)) / Double(maxLen) <= maxRatio
     }
 
     /// Грубый ключ звучания английского слова: сходные звуки — одной буквой, удвоения и
@@ -487,6 +691,13 @@ final class TextChangeWatcher {
     private static func readValue(from element: AXUIElement) -> String? {
         var value: CFTypeRef?
         let err = AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value)
+        guard err == .success else { return nil }
+        return value as? String
+    }
+
+    private static func readPlaceholder(from element: AXUIElement) -> String? {
+        var value: CFTypeRef?
+        let err = AXUIElementCopyAttributeValue(element, kAXPlaceholderValueAttribute as CFString, &value)
         guard err == .success else { return nil }
         return value as? String
     }

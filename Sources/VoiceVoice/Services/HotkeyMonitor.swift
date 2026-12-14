@@ -116,7 +116,17 @@ final class HotkeyMonitor {
         let keyCode = Int(event.keyCode)
         let flags = event.modifierFlags
 
-        DebugLog.log("Hotkey: flagsChanged keyCode=\(keyCode) flags=\(flags.rawValue) fn=\(flags.contains(.function))")
+        let isWatchedKey: Bool
+        switch currentHotkey {
+        case .fn: isWatchedKey = (keyCode == 63)
+        case .rightOption: isWatchedKey = (keyCode == 61)
+        case .capsLock: isWatchedKey = (keyCode == 57)
+        }
+        // Не спамим в лог каждым ⌘C/⇧/⌥ при обычной работе — пишем только саму клавишу
+        // диктовки или модификаторы, нажатые во время её удержания.
+        if isWatchedKey || isDown {
+            DebugLog.log("Hotkey: flagsChanged keyCode=\(keyCode) flags=\(flags.rawValue) fn=\(flags.contains(.function))")
+        }
 
         switch currentHotkey {
         case .fn:

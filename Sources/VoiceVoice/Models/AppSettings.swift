@@ -22,12 +22,13 @@ enum HotkeyKind: String, CaseIterable, Identifiable {
 /// каждого качается при первом выборе. (WhisperKit убран в 1.1.8: медленнее, выдумывал
 /// текст на тишине, по-русски хуже GigaAM, а другие языки закрывает Parakeet.)
 enum STTEngine: String, CaseIterable, Identifiable {
-    case parakeet = "parakeet"
-    /// GigaAM-v3 e2e_rnnt — русскоязычная SOTA (пунктуация и нормализация встроены).
-    case gigaAM = "gigaAM"
-    /// GigaAM-v4 (ноябрь 2026): тот же движок, другие модели — на ~40% меньше ошибок
-    /// по замерам Сбера, вдвое лучше на IT-терминах и английских словах.
+    // Порядок = порядок в списке настроек.
+    /// GigaAM-v4 (ноябрь 2026) — движок по умолчанию с 1.1.17: на ~40% меньше ошибок,
+    /// чем v3, по замерам Сбера, вдвое лучше на IT-терминах и английских словах.
     case gigaAMv4 = "gigaAMv4"
+    /// GigaAM-v3 e2e_rnnt — прежняя версия (пунктуация и нормализация встроены).
+    case gigaAM = "gigaAM"
+    case parakeet = "parakeet"
 
     var id: String { rawValue }
 
@@ -38,8 +39,8 @@ enum STTEngine: String, CaseIterable, Identifiable {
     var displayName: String {
         switch self {
         case .parakeet: return "Parakeet TDT v3 (быстрый, 25 языков)"
-        case .gigaAM: return "GigaAM v3 (русский)"
-        case .gigaAMv4: return "GigaAM v4 (русский, новая, тест)"
+        case .gigaAM: return "GigaAM v3 (русский, прежняя)"
+        case .gigaAMv4: return "GigaAM v4 (русский, лучшее качество)"
         }
     }
 
@@ -106,10 +107,10 @@ enum DictionaryCheckSchedule: String, CaseIterable, Identifiable {
 final class AppSettings: ObservableObject {
     static let shared = AppSettings()
 
-    /// Active speech-to-text engine. Default is Parakeet since 1.1.1 (works for any of its
-    /// 25 languages out of the box). See `STTEngine`. Existing users keep whatever they
-    /// already selected — this default only applies to fresh installs.
-    @AppStorage("sttEngine") var sttEngineRaw: String = STTEngine.parakeet.rawValue
+    /// Движок распознавания. С 1.1.17 по умолчанию GigaAM v4 (до этого — Parakeet).
+    /// Значение по умолчанию действует только для новых установок: тем, кто прошёл
+    /// онбординг и движок не выбирал, в init закрепляется прежний Parakeet.
+    @AppStorage("sttEngine") var sttEngineRaw: String = STTEngine.gigaAMv4.rawValue
     @AppStorage("hotkey") var hotkeyRaw: String = HotkeyKind.fn.rawValue
     @AppStorage("onboardingDone") var onboardingDone: Bool = false
     @AppStorage("minConfirmedToApply") var minConfirmedToApply: Int = 1
@@ -191,7 +192,7 @@ final class AppSettings: ObservableObject {
     }
 
     var sttEngine: STTEngine {
-        STTEngine(rawValue: sttEngineRaw) ?? .parakeet
+        STTEngine(rawValue: sttEngineRaw) ?? .gigaAMv4
     }
 
     /// Ключи удалённых функций (WhisperKit, нейро-пунктуация RUPunct, Sage, LLM,
@@ -210,6 +211,12 @@ final class AppSettings: ObservableObject {
         if d.string(forKey: "sttEngine") == "whisperKit" {
             let lang = d.string(forKey: "language") ?? "ru"
             sttEngineRaw = lang == "ru" ? STTEngine.gigaAM.rawValue : STTEngine.parakeet.rawValue
+        }
+        // До 1.1.17 по умолчанию был Parakeet и ключ не записывался, пока движок не
+        // меняли руками. Такие пользователи остаются на Parakeet: молча сменить им язык
+        // распознавания и скачать новую модель нельзя.
+        if d.object(forKey: "sttEngine") == nil, d.bool(forKey: "onboardingDone") {
+            sttEngineRaw = STTEngine.parakeet.rawValue
         }
         for key in Self.obsoleteKeys where d.object(forKey: key) != nil { d.removeObject(forKey: key) }
         // Older versions defaulted minConfirmedToApply=2. Move existing users to 1

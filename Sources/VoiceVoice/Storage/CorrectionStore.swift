@@ -5,16 +5,50 @@ final class CorrectionStore {
     static let shared = CorrectionStore()
 
     private let db: DatabaseQueue
+    private let cacheLock = NSLock()
+    private var cachedOrdered: [CorrectionEntry]?
+    /// Увеличивается при любом изменении состава/активности правил — ключ инвалидации
+    /// для кэшей `CorrectionApplier` и `HotwordGraph`.
+    private var _revision: UInt64 = 1
+
+    var revision: UInt64 {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return _revision
+    }
+
     private init() {
         self.db = Database.shared.queue
     }
 
+    private func invalidateCache(bumpRevision: Bool = true) {
+        cacheLock.lock()
+        cachedOrdered = nil
+        if bumpRevision { _revision &+= 1 }
+        cacheLock.unlock()
+    }
+
     func allOrdered() -> [CorrectionEntry] {
-        (try? db.read { db in
+        cacheLock.lock()
+        if let cached = cachedOrdered {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
+        let fetched = (try? db.read { db in
             try CorrectionEntry
                 .order(CorrectionEntry.Columns.lastUsedAt.desc)
                 .fetchAll(db)
         }) ?? []
+
+        cacheLock.lock()
+        if cachedOrdered == nil {
+            cachedOrdered = fetched
+        }
+        let result = cachedOrdered ?? fetched
+        cacheLock.unlock()
+        return result
     }
 
     struct Stats {
@@ -48,20 +82,33 @@ final class CorrectionStore {
     }
 
     func recordConfirmation(wrong: String, right: String, contextBefore: String? = nil) {
+        let w = wrong.lowercased()
+        let ctx = (contextBefore?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true)
+            ? nil : contextBefore?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         try? db.write { db in
             if var existing = try CorrectionEntry
-                .filter(CorrectionEntry.Columns.wrong == wrong)
+                .filter(CorrectionEntry.Columns.wrong == w)
                 .filter(CorrectionEntry.Columns.right == right)
-                .filter(CorrectionEntry.Columns.contextBefore == contextBefore)
+                .filter(CorrectionEntry.Columns.contextBefore == ctx)
                 .fetchOne(db) {
                 existing.confirmedCount += 1
                 existing.lastUsedAt = Date()
                 try existing.update(db)
+            } else if let ctx,
+                      var sameCtx = try CorrectionEntry
+                        .filter(CorrectionEntry.Columns.wrong == w)
+                        .filter(CorrectionEntry.Columns.contextBefore == ctx)
+                        .fetchOne(db) {
+                // В таблице UNIQUE(wrong, contextBefore): при непустом контексте обновляем запись.
+                sameCtx.right = right
+                sameCtx.confirmedCount += 1
+                sameCtx.lastUsedAt = Date()
+                try sameCtx.update(db)
             } else {
                 var entry = CorrectionEntry(
-                    wrong: wrong,
+                    wrong: w,
                     right: right,
-                    contextBefore: contextBefore,
+                    contextBefore: ctx,
                     confirmedCount: 1,
                     rejectedCount: 0,
                     createdAt: Date(),
@@ -70,6 +117,7 @@ final class CorrectionStore {
                 try entry.insert(db)
             }
         }
+        invalidateCache()
     }
 
     /// Add (or reinforce) a correction the user typed in by hand. Seeds
@@ -79,7 +127,8 @@ final class CorrectionStore {
     /// applier's case-insensitive comparison.
     func addManual(wrong: String, right: String, contextBefore: String? = nil) {
         let w = wrong.lowercased()
-        let ctx = (contextBefore?.isEmpty == true) ? nil : contextBefore
+        let trimmedCtx = contextBefore?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let ctx = (trimmedCtx?.isEmpty == true) ? nil : trimmedCtx
         try? db.write { db in
             if var existing = try CorrectionEntry
                 .filter(CorrectionEntry.Columns.wrong == w)
@@ -89,6 +138,16 @@ final class CorrectionStore {
                 existing.confirmedCount = max(existing.confirmedCount + 1, 3)
                 existing.lastUsedAt = Date()
                 try existing.update(db)
+            } else if let ctx,
+                      var sameCtx = try CorrectionEntry
+                        .filter(CorrectionEntry.Columns.wrong == w)
+                        .filter(CorrectionEntry.Columns.contextBefore == ctx)
+                        .fetchOne(db) {
+                sameCtx.right = right
+                sameCtx.confirmedCount = max(sameCtx.confirmedCount + 1, 3)
+                sameCtx.rejectedCount = 0
+                sameCtx.lastUsedAt = Date()
+                try sameCtx.update(db)
             } else {
                 var entry = CorrectionEntry(
                     wrong: w,
@@ -102,19 +161,40 @@ final class CorrectionStore {
                 try entry.insert(db)
             }
         }
+        invalidateCache()
     }
 
     func recordRejection(wrong: String, right: String, contextBefore: String? = nil) {
+        let ctx = (contextBefore?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true)
+            ? nil : contextBefore?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         try? db.write { db in
             if var existing = try CorrectionEntry
                 .filter(CorrectionEntry.Columns.wrong == wrong)
                 .filter(CorrectionEntry.Columns.right == right)
-                .filter(CorrectionEntry.Columns.contextBefore == contextBefore)
+                .filter(CorrectionEntry.Columns.contextBefore == ctx)
                 .fetchOne(db) {
                 existing.rejectedCount += 1
                 existing.lastUsedAt = Date()
                 try existing.update(db)
             }
+        }
+        invalidateCache()
+    }
+
+    /// Отметить правила, реально сработавшие во время диктовки, чтобы сортировка по
+    /// `lastUsedAt` и флаг `neverUsed` в ревизии отражали реальное применение.
+    func markUsed(ids: [Int64]) {
+        let unique = Array(Set(ids))
+        guard !unique.isEmpty else { return }
+        let now = Date()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            try? self.db.write { db in
+                try CorrectionEntry
+                    .filter(unique.contains(CorrectionEntry.Columns.id))
+                    .updateAll(db, CorrectionEntry.Columns.lastUsedAt.set(to: now))
+            }
+            self.invalidateCache(bumpRevision: false)
         }
     }
 
@@ -129,6 +209,7 @@ final class CorrectionStore {
                 .filter(CorrectionEntry.Columns.right == right)
                 .deleteAll(db)
         }
+        invalidateCache()
     }
 
     func delete(_ entry: CorrectionEntry) {
@@ -136,6 +217,7 @@ final class CorrectionStore {
         _ = try? db.write { db in
             try CorrectionEntry.deleteOne(db, key: id)
         }
+        invalidateCache()
     }
 
     func upsert(_ entry: CorrectionEntry) {
@@ -144,6 +226,7 @@ final class CorrectionStore {
         _ = try? db.write { db in
             try e.save(db)
         }
+        invalidateCache()
     }
 
     func export() -> [CorrectionEntry] {
@@ -169,5 +252,6 @@ final class CorrectionStore {
                 }
             }
         }
+        invalidateCache()
     }
 }
