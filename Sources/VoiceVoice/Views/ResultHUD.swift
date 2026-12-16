@@ -23,18 +23,31 @@ struct ResultHUD: View {
                     }
                 }
                 Spacer()
-                // Страховка для приложений без AX-проверки: если вставка не долетела,
-                // текст можно забрать в буфер вручную (после вставки буфер сразу
-                // восстанавливается и диктовки в нём больше нет).
-                Button {
-                    TextInserter.shared.copyOnly(record.appliedText)
-                    HUDManager.shared.hideResult()
-                } label: {
-                    Label("Копировать", systemImage: "doc.on.doc")
-                        .font(.system(size: 11, weight: .semibold))
+                if controller.lastPasteOutcome == .noPermission || controller.lastPasteOutcome == .failed {
+                    Button {
+                        WindowOpener.openSettings()
+                        HUDManager.shared.hideResult()
+                    } label: {
+                        Label("Разрешения…", systemImage: "lock.shield")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+                    .controlSize(.small)
+                } else {
+                    // Страховка для приложений без AX-проверки: если вставка не долетела,
+                    // текст можно забрать в буфер вручную (после вставки буфер сразу
+                    // восстанавливается и диктовки в нём больше нет).
+                    Button {
+                        TextInserter.shared.copyOnly(record.appliedText)
+                        HUDManager.shared.hideResult()
+                    } label: {
+                        Label("Копировать", systemImage: "doc.on.doc")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
                 Button {
                     EditAndLearnController.shared.open(record: record)
                     HUDManager.shared.hideResult()
@@ -87,6 +100,7 @@ struct ResultHUD: View {
         case .pastedNoAutoLearn: return "checkmark.circle.fill"
         case .pastedKeptInClipboard: return "doc.on.clipboard"
         case .clipboardOnly: return "text.cursor.ibeam"
+        case .noPermission: return "lock.shield.fill"
         case .failed: return "exclamationmark.triangle.fill"
         case .skipped: return "doc.on.clipboard"
         case .pending: return "ellipsis.circle"
@@ -99,6 +113,7 @@ struct ResultHUD: View {
         case .pastedNoAutoLearn: return .green
         case .pastedKeptInClipboard: return .cyan
         case .clipboardOnly: return .cyan
+        case .noPermission: return .orange
         case .failed: return .yellow
         case .skipped: return .gray
         case .pending: return .white.opacity(0.6)
@@ -111,6 +126,7 @@ struct ResultHUD: View {
         case .pastedNoAutoLearn: return "Вставлено"
         case .pastedKeptInClipboard: return "Текст ещё и в буфере"
         case .clipboardOnly: return "Поле ввода не найдено"
+        case .noPermission: return "Нет разрешения для авто-вставки"
         case .failed: return "Авто-вставка не сработала"
         case .skipped: return "Скопировано в буфер"
         case .pending: return "Вставка…"
@@ -123,7 +139,8 @@ struct ResultHUD: View {
         case .pastedNoAutoLearn: return "Если текст не появился в поле — «Копировать» и вставь ⌘V. Автообучение здесь недоступно: исправления — через Edit & Learn."
         case .pastedKeptInClipboard: return "Во время диктовки курсор мог уйти из поля. Если текст не вставился — поставь курсор и нажми ⌘V."
         case .clipboardOnly: return "Поставь курсор в нужное поле и нажми ⌘V — текст в буфере"
-        case .failed: return "Нажми ⌘V в активном поле — текст в буфере"
+        case .noPermission: return "Выдай доступ в «Универсальном доступе» (Accessibility), иначе macOS блокирует ⌘V. Текст уже в буфере."
+        case .failed: return "Нажми ⌘V в активном поле — текст в буфере. Если повторяется, проверь разрешения."
         case .skipped: return "Авто-вставка отключена в настройках"
         case .pending: return nil
         }

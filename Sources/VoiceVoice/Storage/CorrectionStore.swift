@@ -189,7 +189,7 @@ final class CorrectionStore {
         let now = Date()
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self else { return }
-            try? self.db.write { db in
+            _ = try? self.db.write { db in
                 try CorrectionEntry
                     .filter(unique.contains(CorrectionEntry.Columns.id))
                     .updateAll(db, CorrectionEntry.Columns.lastUsedAt.set(to: now))

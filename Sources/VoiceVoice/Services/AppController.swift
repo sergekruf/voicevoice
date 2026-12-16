@@ -108,17 +108,16 @@ final class AppController: ObservableObject {
     // MARK: - Public bootstrap
 
     func bootstrap() {
-        let tapOk = hotkeys.canCreateEventTap()
-        let micStatus = AVAuthStatus.audio
-        DebugLog.log("App: bootstrap tapOk=\(tapOk) mic=\(micStatus.rawValue) onboardingDone=\(settings.onboardingDone)")
+        let perms = PermissionsCheck.shared.refresh()
+        DebugLog.log("App: bootstrap ax=\(perms.accessibilityAPI) postEvent=\(perms.postEvent) tap=\(perms.eventTap) mic=\(perms.microphone) onboardingDone=\(settings.onboardingDone)")
 
         migrateLifetimeStatsIfNeeded()
 
-        if !settings.onboardingDone || !tapOk || micStatus != .authorized {
+        if !settings.onboardingDone || !perms.allCoreGranted {
             onboardingNeeded = true
         }
 
-        if tapOk {
+        if perms.eventTap {
             hotkeys.start(with: settings.hotkey)
         }
 
@@ -685,9 +684,9 @@ final class AppController: ObservableObject {
                     //     corrections to the dictionary.
                     switch outcome {
                     case .pasted: break
-                    case .clipboardOnly, .failed, .pastedKeptInClipboard:
-                        // Текст в буфере — об этом нужно сказать даже в тихом режиме,
-                        // иначе он выглядит пропавшим.
+                    case .clipboardOnly, .noPermission, .failed, .pastedKeptInClipboard:
+                        // Текст в буфере (или нет прав на вставку) — об этом нужно сказать
+                        // даже в тихом режиме, иначе он выглядит пропавшим.
                         HUDManager.shared.showClipboardNotice(record: record, outcome: outcome)
                     default:
                         HUDManager.shared.showResult(record: record)

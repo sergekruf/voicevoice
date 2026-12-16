@@ -8,6 +8,7 @@ enum PasteOutcome: Equatable {
     case pastedNoAutoLearn   // tier 1 was trusted in an AX-unreadable app; auto-learn watcher CAN'T run → surface HUD with manual Edit & Learn
     case pastedKeptInClipboard // AX-unreadable app, but during dictation the user clicked / switched apps — the caret may have left the field: ⌘V sent AND text left in clipboard
     case clipboardOnly       // no editable field — text dropped into clipboard, hint shown
+    case noPermission        // нет Accessibility или права отправки ⌘V — текст в буфере, показываем чек-лист разрешений
     case failed              // editable field, but all paste tiers couldn't deliver — text in clipboard
     case skipped             // empty text — nothing to paste
 }
@@ -362,6 +363,18 @@ final class TextInserter {
 
     private func runPasteChain(text: String, bundleID: String, focusMayHaveMoved: Bool) async -> PasteOutcome {
         lastVerifiedField = nil
+        // Без Accessibility / права отправки клавиш macOS молча отбрасывает CGEvent ⌘V,
+        // а AXUIElement не видит поле ввода — не притворяемся, что вставка прошла.
+        if !PermissionsCheck.canPasteNow {
+            let ax = AXIsProcessTrusted()
+            let post = CGPreflightPostEventAccess()
+            DebugLog.log("Paste: нет прав для авто-вставки (ax=\(ax), postEvent=\(post)) — текст оставлен в буфере")
+            _ = await MainActor.run { PermissionsCheck.shared.refresh() }
+            _ = await takePendingRestore()
+            writePlainText(text)
+            recordOurClipboardWrite(text)
+            return .noPermission
+        }
         var focusedElement = Self.copyFocusedElement()
         let noFocusAtAll = focusedElement == nil
         var editability = Self.classifyFocus(focusedElement)

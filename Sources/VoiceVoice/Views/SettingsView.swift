@@ -47,6 +47,7 @@ struct SettingsView: View {
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject private var parakeet = ParakeetTranscriber.shared
     @ObservedObject private var gigaam = GigaAMTranscriber.shared
+    @ObservedObject private var perms = PermissionsCheck.shared
     @State private var inputDevices: [AudioInputDevice] = []
     @State private var defaultInputName: String = ""
     @State private var lastCheckEmpty = false
@@ -63,6 +64,11 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            // Если не хватает базовых разрешений (микрофон / Accessibility для ⌘V),
+            // поднимаем чек-лист на самый верх, чтобы его не пришлось искать внизу формы.
+            if !perms.snapshot.allCoreGranted {
+                permissionsSection
+            }
             Section("Модель распознавания") {
                 Picker(selection: $settings.sttEngineRaw) {
                     ForEach(availableEngines) { e in
@@ -290,36 +296,133 @@ struct SettingsView: View {
                 .help("Открыть Telegram-чат с разработчиком, чтобы предложить идею или новую функцию.")
             }
 
-            Section("Системные разрешения") {
-                HStack {
-                    Button("Открыть System Settings → Privacy & Security → Accessibility") {
-                        let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
-                        NSWorkspace.shared.open(url)
-                    }
-                    HelpHint(text: "Главное разрешение приложения: на нём держатся хоткей (глобальное отслеживание Fn/⌥/Caps Lock), эмуляция ⌘V для автовставки и чтение полей для автообучения словаря. Без него VoiceVoice не сможет ни запускаться по клавише, ни вставлять текст.")
-                    Spacer()
-                }
-                HStack {
-                    Button("Открыть Microphone") {
-                        let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!
-                        NSWorkspace.shared.open(url)
-                    }
-                    HelpHint(text: "Нужно для доступа к микрофону. Без этого разрешения VoiceVoice не сможет записывать звук — распознавание работать не будет.")
-                    Spacer()
-                }
-                HStack {
-                    Button("Открыть Keyboard → Dictation (отключи системную диктовку!)") {
-                        let url = URL(string: "x-apple.systempreferences:com.apple.preference.keyboard?Dictation")!
-                        NSWorkspace.shared.open(url)
-                    }
-                    HelpHint(text: "Системная диктовка macOS перехватывает Fn раньше нас. Её нужно выключить (System Settings → Keyboard → Dictation → off), иначе hotkey VoiceVoice не сработает.")
-                    Spacer()
-                }
+            if perms.snapshot.allCoreGranted {
+                permissionsSection
             }
         }
         .formStyle(.grouped)
         .padding(16)
-        .onAppear { reloadInputDevices() }
+        .onAppear {
+            reloadInputDevices()
+            _ = perms.refresh()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            _ = perms.refresh()
+        }
+    }
+
+    @ViewBuilder
+    private var permissionsSection: some View {
+        let s = perms.snapshot
+        Section {
+            PermissionRow(
+                title: "Микрофон",
+                detail: s.microphone ? "Разрешено" : "Нет доступа — запись голоса не будет работать",
+                state: s.microphone ? .ok : .error,
+                help: "Нужно для доступа к микрофону. Без этого разрешения VoiceVoice не сможет записывать звук."
+            ) {
+                if !s.microphone {
+                    Button("Запросить") { perms.requestMicrophone() }
+                }
+                Button("Открыть") { perms.openMicrophoneSettings() }
+            }
+
+            PermissionRow(
+                title: "Универсальный доступ (Accessibility)",
+                detail: s.canPaste
+                    ? "Разрешено — авто-вставка ⌘V и автообучение работают"
+                    : (s.accessibilityStale
+                        ? "Галочка устарела — удалите VoiceVoice кнопкой «−», добавьте заново и перезапустите"
+                        : "Не разрешено — запись работает, но текст не вставляется в поле"),
+                state: s.canPaste ? .ok : (s.accessibilityStale ? .warning : .error),
+                help: "Главное разрешение приложения: на нём держатся авто-вставка текста через ⌘V, определение поля ввода и автообучение словаря. Без него macOS разрешает нажимать Fn, но молча блокирует вставку текста."
+            ) {
+                if !s.canPaste {
+                    Button("Запросить") { perms.requestAccessibility() }
+                }
+                Button("Открыть") { perms.openAccessibilitySettings() }
+            }
+
+            PermissionRow(
+                title: "Автоматизация → System Events",
+                detail: automationDetail(for: s.automation),
+                state: automationState(for: s.automation),
+                help: "Запасной путь отправки ⌘V через System Events, если основной путь (CGEvent) заблокирован конкретным приложением."
+            ) {
+                if s.automation != .granted {
+                    Button("Проверить") { perms.requestAutomation() }
+                }
+                Button("Открыть") { perms.openAutomationSettings() }
+            }
+
+            PermissionRow(
+                title: "Запись экрана",
+                detail: s.screenCapture
+                    ? "Разрешено"
+                    : (settings.screenLearning
+                        ? "Нет доступа — обучение по снимку окна (MAX, Bitrix24) не сработает"
+                        : "Не требуется (нужно только при включённом обучении по снимку окна)"),
+                state: s.screenCapture ? .ok : (settings.screenLearning ? .warning : .neutral),
+                help: "Используется только опцией «Учиться на правках по снимку окна» для приложений, которые скрывают поле ввода от Accessibility (MAX, Bitrix24, Chrome)."
+            ) {
+                if settings.screenLearning && !s.screenCapture {
+                    Button("Запросить") { perms.requestScreenCapture() }
+                }
+                Button("Открыть") { perms.openScreenCaptureSettings() }
+            }
+
+            if settings.hotkey == .fn {
+                PermissionRow(
+                    title: "Системная диктовка / клавиша 🌐",
+                    detail: s.dictationEnabled
+                        ? "Включена системная диктовка — перехватывает Fn"
+                        : (s.fnKeyAction.map { "Короткое нажатие Fn \($0) — мешает двойному нажатию" }
+                            ?? "Не мешает"),
+                    state: s.fnConflict ? .warning : .ok,
+                    help: "Системная диктовка macOS перехватывает Fn раньше VoiceVoice. Отключите её в Клавиатура → Диктовка, а для двойного нажатия Fn выберите «Нажатие клавиши 🌐 → Ничего не делать»."
+                ) {
+                    Button("Открыть") { perms.openDictationSettings() }
+                }
+            }
+
+            HStack {
+                if s.allCoreGranted {
+                    Label("Все основные разрешения выданы", systemImage: "checkmark.seal.fill")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.green)
+                } else {
+                    Label("Не хватает прав для авто-вставки — выдайте доступ выше", systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.orange)
+                }
+                Spacer()
+                Button("Проверить заново") {
+                    let updated = perms.refresh(probeAutomation: false)
+                    if updated.eventTap {
+                        HotkeyMonitor.shared.start(with: settings.hotkey)
+                        QuickFixService.shared.start()
+                    }
+                }
+            }
+        } header: {
+            Text(s.allCoreGranted ? "Системные разрешения" : "⚠︎ Системные разрешения — требуется настройка")
+        }
+    }
+
+    private func automationDetail(for state: PermissionsCheck.AutomationState) -> String {
+        switch state {
+        case .granted: return "Разрешено (запасной путь авто-вставки)"
+        case .denied: return "Отклонено — запасной путь ⌘V недоступен"
+        case .notDetermined: return "Не проверено (запасной путь ⌘V, необязательно если Accessibility работает)"
+        }
+    }
+
+    private func automationState(for state: PermissionsCheck.AutomationState) -> PermissionRowState {
+        switch state {
+        case .granted: return .ok
+        case .denied: return .warning
+        case .notDetermined: return .neutral
+        }
     }
 
     private var defaultInputLabel: String {
@@ -340,12 +443,7 @@ struct SettingsView: View {
     /// Что macOS делает по короткому нажатию 🌐/Fn (Клавиатура → «Нажатие клавиши 🌐»).
     /// nil — «Ничего не делать», двойному нажатию Fn не мешает.
     static var systemFnKeyAction: String? {
-        switch UserDefaults(suiteName: "com.apple.HIToolbox")?.integer(forKey: "AppleFnUsageType") ?? 0 {
-        case 1: return "переключает раскладку"
-        case 2: return "открывает панель эмодзи"
-        case 3: return "запускает системную диктовку"
-        default: return nil
-        }
+        PermissionsCheck.systemFnKeyAction()
     }
 
     private var modelStatus: String {
@@ -357,5 +455,58 @@ struct SettingsView: View {
         case .error(let m): return "ошибка: \(m)"
         }
     }
+}
 
+private enum PermissionRowState { case ok, warning, error, neutral }
+
+/// Строка живого чек-листа разрешений в настройках: иконка статуса, пояснение и кнопки.
+private struct PermissionRow<Actions: View>: View {
+    let title: String
+    let detail: String
+    let state: PermissionRowState
+    let help: String
+    @ViewBuilder let actions: () -> Actions
+
+    private var iconName: String {
+        switch state {
+        case .ok: return "checkmark.circle.fill"
+        case .warning: return "exclamationmark.triangle.fill"
+        case .error: return "xmark.circle.fill"
+        case .neutral: return "circle"
+        }
+    }
+
+    private var iconColor: Color {
+        switch state {
+        case .ok: return .green
+        case .warning: return .orange
+        case .error: return .red
+        case .neutral: return .secondary
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: iconName)
+                .foregroundStyle(iconColor)
+                .font(.system(size: 16))
+                .frame(width: 20)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Text(title).font(.system(size: 13, weight: .medium))
+                    HelpHint(text: help)
+                }
+                Text(detail)
+                    .font(.system(size: 11))
+                    .foregroundStyle(state == .error ? .red : (state == .warning ? .orange : .secondary))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 6) {
+                actions()
+            }
+            .controlSize(.small)
+        }
+        .padding(.vertical, 2)
+    }
 }

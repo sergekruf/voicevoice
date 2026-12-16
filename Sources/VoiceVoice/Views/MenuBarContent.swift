@@ -6,6 +6,7 @@ struct MenuBarContent: View {
     @ObservedObject private var gigaam = GigaAMTranscriber.shared
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject private var updater = AppUpdater.shared
+    @ObservedObject private var perms = PermissionsCheck.shared
 
     private var engineState: Transcriber.ModelState {
         switch settings.sttEngine {
@@ -20,6 +21,12 @@ struct MenuBarContent: View {
         // открыл меню». Модель и так грузится в bootstrap().
         // Status header (disabled item shows current state).
         Text(statusText)
+
+        if !perms.snapshot.allCoreGranted {
+            Button("⚠︎ Нужны разрешения для авто-вставки…") {
+                WindowOpener.openSettings()
+            }
+        }
 
         Divider()
 

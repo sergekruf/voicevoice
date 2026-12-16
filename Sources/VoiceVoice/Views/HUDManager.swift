@@ -99,12 +99,15 @@ final class HUDManager {
     /// уведомление «для красоты», без него текст выглядит пропавшим.
     func showClipboardNotice(record: TranscriptionRecord, outcome: PasteOutcome) {
         hideRecording()
+        let autohide: TimeInterval = (outcome == .noPermission) ? 10.0 : 7.0
         if !isQuiet {
-            present(view: ResultHUD(record: record), ref: &resultPanel, size: NSSize(width: 520, height: 160), autohide: 7.0)
+            present(view: ResultHUD(record: record), ref: &resultPanel, size: NSSize(width: 520, height: outcome == .noPermission ? 175 : 160), autohide: autohide)
             return
         }
         let kept = outcome == .pastedKeptInClipboard
-        present(view: NoFieldHint(kept: kept), ref: &resultPanel, size: NSSize(width: 520, height: 90), autohide: 6.0)
+        let noPerm = outcome == .noPermission
+        present(view: NoFieldHint(kept: kept, noPermission: noPerm), ref: &resultPanel,
+                size: NSSize(width: 520, height: noPerm ? 108 : 90), autohide: noPerm ? 10.0 : 6.0)
     }
 
     // MARK: - Обучение по снимку окна

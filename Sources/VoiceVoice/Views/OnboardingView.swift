@@ -4,17 +4,16 @@ import AVFoundation
 struct OnboardingView: View {
     let onClose: () -> Void
     @ObservedObject private var controller = AppController.shared
-    @State private var micGranted: Bool = false
-    @State private var axApi: Bool = false
-    @State private var axTap: Bool = false
-    @State private var automationGranted: Bool = false
+    @ObservedObject private var perms = PermissionsCheck.shared
 
     init(onClose: @escaping () -> Void = {}) {
         self.onClose = onClose
     }
 
-    var accessGranted: Bool { axTap }
-    var staleHint: Bool { axApi && !axTap }
+    private var snap: PermissionsCheck.Snapshot { perms.snapshot }
+    var accessGranted: Bool { snap.canPaste }
+    var staleHint: Bool { snap.accessibilityStale }
+    var automationGranted: Bool { snap.automation == .granted }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -27,32 +26,32 @@ struct OnboardingView: View {
                 number: 1,
                 title: "Микрофон",
                 description: "Нужен для записи голоса.",
-                done: micGranted
+                done: snap.microphone
             ) {
-                Button(micGranted ? "Разрешено" : "Запросить доступ") { requestMic() }
-                    .disabled(micGranted)
+                Button(snap.microphone ? "Разрешено" : "Запросить доступ") { perms.requestMicrophone() }
+                    .disabled(snap.microphone)
+                if !snap.microphone {
+                    Button("Открыть настройки") { perms.openMicrophoneSettings() }
+                }
             }
 
             Step(
                 number: 2,
-                title: "Accessibility",
-                description: "Нужен и для глобального слежения за Fn, и для авто-вставки текста в активное приложение.",
+                title: "Универсальный доступ (Accessibility)",
+                description: "Нужен для авто-вставки текста (⌘V) в активное поле и автообучения словаря. Без него запись по Fn сработает, но текст останется в буфере.",
                 done: accessGranted
             ) {
-                Button(accessGranted ? "Разрешено" : "Запросить доступ") { requestAccess() }
+                Button(accessGranted ? "Разрешено" : "Запросить доступ") { perms.requestAccessibility() }
                     .disabled(accessGranted)
-                Button("Открыть System Settings") {
-                    let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
-                    NSWorkspace.shared.open(url)
-                }
+                Button("Открыть System Settings") { perms.openAccessibilitySettings() }
             }
 
             if staleHint {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("⚠︎ В System Settings галочка VoiceVoice стоит, но событие не приходит.")
+                    Text("⚠︎ В System Settings галочка VoiceVoice стоит, но авто-вставка заблокирована.")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.orange)
-                    Text("Это случается после пересборки приложения. Открой Privacy & Security → Accessibility, выключи и снова включи переключатель VoiceVoice, затем нажми «Проверить заново».")
+                    Text("Это случается после переноса или обновления приложения. Открой Конфиденциальность и безопасность → Универсальный доступ, удали VoiceVoice кнопкой «−», добавь заново из /Applications и перезапусти приложение.")
                         .font(.system(size: 11))
                         .foregroundStyle(.orange)
                 }
@@ -62,15 +61,12 @@ struct OnboardingView: View {
             Step(
                 number: 3,
                 title: "Automation → System Events",
-                description: "Нужно для надёжной авто-вставки текста через ⌘V в любое приложение (запасной путь, когда CGEvent блокируется TCC).",
+                description: "Запасной путь авто-вставки через ⌘V, если основной путь заблокирован приложением.",
                 done: automationGranted
             ) {
-                Button(automationGranted ? "Разрешено" : "Запросить доступ") { requestAutomation() }
+                Button(automationGranted ? "Разрешено" : "Запросить доступ") { perms.requestAutomation() }
                     .disabled(automationGranted)
-                Button("Открыть System Settings") {
-                    let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")!
-                    NSWorkspace.shared.open(url)
-                }
+                Button("Открыть System Settings") { perms.openAutomationSettings() }
             }
 
             Step(
@@ -82,6 +78,12 @@ struct OnboardingView: View {
                 EmptyView()
             }
 
+            if snap.microphone && !accessGranted {
+                Text("⚠︎ Без «Универсального доступа» запись сработает, но вставлять текст придётся вручную (⌘V).")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.orange)
+            }
+
             HStack {
                 Button("Проверить заново") { refresh(force: true) }
                 Spacer()
@@ -91,46 +93,21 @@ struct OnboardingView: View {
                 }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
-                .disabled(!micGranted)
+                .disabled(!snap.microphone)
             }
         }
         .padding(20)
-        .frame(minWidth: 540, minHeight: 540)
+        .frame(minWidth: 540, minHeight: 560)
         .onAppear { refresh(force: true) }
         .onReceive(Timer.publish(every: 1.0, on: .main, in: .common).autoconnect()) { _ in refresh() }
     }
 
     private func refresh(force: Bool = false) {
-        let newMic = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-        let newApi = HotkeyMonitor.shared.ensureAccessibility(prompt: false)
-        let newTap = HotkeyMonitor.shared.canCreateEventTap()
-        let newAutomation = TextInserter.ensureAutomationPermission(askUser: false)
-
-        if newMic != micGranted { micGranted = newMic }
-        if newApi != axApi { axApi = newApi }
-        if newTap != axTap { axTap = newTap }
-        if newAutomation != automationGranted { automationGranted = newAutomation }
-
-        if force && newTap {
+        let s = perms.refresh(probeAutomation: false)
+        if force && s.eventTap {
             HotkeyMonitor.shared.start(with: AppSettings.shared.hotkey)
             QuickFixService.shared.start()
         }
-    }
-
-    private func requestMic() {
-        AVCaptureDevice.requestAccess(for: .audio) { _ in
-            DispatchQueue.main.async { refresh(force: true) }
-        }
-    }
-
-    private func requestAccess() {
-        _ = HotkeyMonitor.shared.ensureAccessibility(prompt: true)
-        refresh()
-    }
-
-    private func requestAutomation() {
-        _ = TextInserter.ensureAutomationPermission(askUser: true)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { refresh() }
     }
 }
 
